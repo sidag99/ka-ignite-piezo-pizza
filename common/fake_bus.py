@@ -103,7 +103,7 @@ def read_commands(client, world, stop_event):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--host", default="localhost", help="MQTT broker (Pi B)")
+    parser.add_argument("--host", default="localhost", help="MQTT broker (the Mac hub, .10)")
     parser.add_argument("--port", type=int, default=1883)
     parser.add_argument("--fake", nargs="*", default=[], help=f"groups to fake: {', '.join(GROUPS)} or all")
     parser.add_argument("--listen", action="store_true", help="print every message on the broker")

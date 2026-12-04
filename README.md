@@ -4,7 +4,9 @@ Team Piezo Pizza's project for the **KA:IGNITE hardware hackathon** (KIT nova, K
 
 A voice-controlled robot arm that hands you tools on request, handle first, and lets go only when it feels you pull. When you put a tool down anywhere on the bench, it finds the tool and puts it back in its holder.
 
-- **Build plan (single source of truth):** https://claude.ai/artifact/T747uYeHvkMoywu7DhVyWe ([PDF copy](docs/KA-IGNITE-Piezo-Pizza-Build-Plan.pdf))
+- **Start here (read first):** https://claude.ai/artifact/ABorjZKA41cYbF2B6YV6wB
+- **Your task doc:** [A arm](https://claude.ai/artifact/GAAkVvno4hfbaVpN5C55Gx) · [B gripper](https://claude.ai/artifact/UFgj8UtdSuz3zbrRmrhVLz) · [C perception](https://claude.ai/artifact/MVpSU32Vcx1m5dmB1EgZ29) · [D voice and screen](https://claude.ai/artifact/HeoVM4BgMCLBaEMrXGMwFB) · [E safety, network and bench](https://claude.ai/artifact/7eACBNqpHcgAav3tuDzUwi)
+- **Full technical plan (reference):** https://claude.ai/artifact/T747uYeHvkMoywu7DhVyWe ([PDF copy](docs/KA-IGNITE-Piezo-Pizza-Build-Plan.pdf))
 - **Parts list:** [docs/Piezo-Pizza-Parts-List.pdf](docs/Piezo-Pizza-Parts-List.pdf)
 - **Message contract:** [common/topics.md](common/topics.md)
 
@@ -34,8 +36,8 @@ Each workstream works only in its own folder. Changes to `common/` go through th
 
 ```bash
 pip install -r requirements.txt
-# Fake the other workstreams while you build yours (broker on Pi B by default):
-python common/fake_bus.py --host <pi-b-ip> --fake vision safety
+# Fake the other workstreams while you build yours (the broker runs on the Mac, .10):
+python common/fake_bus.py --host <mac-ip> --fake vision safety
 ```
 
 Run `python common/fake_bus.py --help` for all options.

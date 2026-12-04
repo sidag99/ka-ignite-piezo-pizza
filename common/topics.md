@@ -2,7 +2,7 @@
 
 Copied from the build plan's Interfaces section. Change a topic only after telling the team; the owner of E updates this file and the plan together.
 
-**Transport:** MQTT. Broker = Mosquitto on Pi B, port 1883 (WebSocket 9001 for the dashboard). Fixed IPs ending .10 Pi B, .11 Pi A, .12 laptop, .13 stop box. Every message is JSON with `ts` (Unix seconds, float).
+**Transport:** MQTT. Broker = Mosquitto on the Mac, port 1883 (WebSocket 9001 for the dashboard). Fixed IPs ending .10 the Mac (arm, broker, supervisor, orchestrator), .11 the Pi (vision, gripper, status screen), .12 D's laptop (voice), .13 stop box. Every message is JSON with `ts` (Unix seconds, float).
 
 | Topic | Publisher | Rate | Payload |
 |---|---|---|---|
