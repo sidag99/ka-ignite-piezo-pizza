@@ -1,0 +1,6 @@
+{
+  "_note": "Holder positions in the mat frame (mm, deg). Owned by E; fill in after the markers and holders are taped down (task E5).",
+  "screwdriver": {"x_mm": null, "y_mm": null, "z_mm": null, "yaw_deg": null},
+  "cutter": {"x_mm": null, "y_mm": null, "z_mm": null, "yaw_deg": null},
+  "tool3": {"x_mm": null, "y_mm": null, "z_mm": null, "yaw_deg": null}
+}
