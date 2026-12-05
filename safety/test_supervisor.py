@@ -140,3 +140,42 @@ def test_arm_busy_for_display():
     assert not sup.arm_busy_now(1.5)                     # arm/status gone quiet: not shown as busy
     send(sup, "arm/status", 2.0, busy=False, action="home", result="ok")
     assert not sup.arm_busy_now(2.1)
+
+
+# ---- safety/estop arriving twice (USB bridge + Wi-Fi) ----
+def test_late_wifi_copy_cannot_undo_a_press():
+    sup = Supervisor(use_vision=False)
+    send(sup, "safety/estop", 0.0, pressed=False, boot=7, seq=10)
+    send(sup, "safety/estop", 0.1, pressed=True, boot=7, seq=11)       # USB: pressed
+    send(sup, "safety/estop", 0.15, pressed=False, boot=7, seq=10)     # Wi-Fi, late: older message
+    assert sup.decide(0.2) == ("STOP", "estop")
+
+
+def test_duplicate_does_not_refresh_the_heartbeat():
+    sup = Supervisor(use_vision=False)
+    send(sup, "safety/estop", 0.0, pressed=False, boot=7, seq=5)
+    send(sup, "safety/estop", 0.45, pressed=False, boot=7, seq=5)      # the same message again, late
+    assert sup.decide(0.6) == ("STOP", "heartbeat_lost")
+
+
+def test_box_restart_resets_seq():
+    sup = Supervisor(use_vision=False)
+    send(sup, "safety/estop", 0.0, pressed=True, boot=7, seq=300)
+    send(sup, "safety/estop", 0.1, pressed=False, boot=8, seq=1)   # restarted box: new boot id
+    assert sup.decide(0.2) == ("RUN", None)
+
+
+def test_estop_without_seq_still_works():
+    sup = Supervisor(use_vision=False)
+    send(sup, "safety/estop", 0.0, pressed=False)
+    assert sup.decide(0.1) == ("RUN", None)
+
+
+# ---- usb_bridge.py line parsing ----
+def test_bridge_parses_heartbeat_lines():
+    from usb_bridge import parse
+    m = parse("HB 123 45 1\r")
+    assert m["pressed"] is True and m["boot"] == 123 and m["seq"] == 45
+    assert parse("HB 123 46 0")["pressed"] is False
+    for junk in ("button: STOP", "HB 1 2", "HB a b c", "HB 1 2 7", ""):
+        assert parse(junk) is None

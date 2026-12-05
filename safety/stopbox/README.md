@@ -14,10 +14,10 @@ Status details: Buttons, OLED screen, Wi-Fi and broker tested. Runs on its own f
 | STOP | GP15 | `safety/estop {"pressed": true, "ts"}` (stays until RESUME) |
 | RESUME | GP14 | `safety/estop {"pressed": false, "ts"}` |
 | SELECT | GP13 | nothing, screen only: SCREWDRIVER → CUTTER → TOOL 3 → TIDY → DANCE |
-| GO | GP12 | `voice/intent {"intent": "fetch"/"tidy"/"dance", "tool": ...}`, ignored while STOP |
+| GO | GP10 (was GP12: faulty, moved Sat 5 Dec) | `voice/intent {"intent": "fetch"/"tidy"/"dance", "tool": ...}`, ignored while STOP |
 | HOME | GP11 | `voice/intent {"intent": "home", "tool": null}` |
 
-`safety/estop` is sent 10x per second all the time (heartbeat), so the safety code can STOP if the box goes silent for 0.5 s. (Was 5x: on Sat 5 Dec that gave a >0.5 s gap about every 30 s. Wi-Fi power saving is now off too.)
+`safety/estop` is sent 10x per second all the time (heartbeat), so the safety code can STOP if the box goes silent for 0.5 s. (Was 5x: on Sat 5 Dec that gave a >0.5 s gap about every 30 s. Wi-Fi power saving is now off too.) Each heartbeat also goes out on the USB cable, which `safety/usb_bridge.py` on the Mac passes on: keep the box plugged into the Mac for the demo, so Wi-Fi lag can't cause STOPs. Power it from the Mac's USB port (a loose cable restarted it several times on Sat 5 Dec).
 
 ## If it hangs
 A watchdog restarts the Pico if the main loop stops for 8 s (also after Ctrl-C from `mpremote`/Thonny); it is back on the bus in about 20 s, and safety holds the arm meanwhile. Network reads and writes wait at most 2 s, so a message cut off by Wi-Fi makes it reconnect instead of hanging.

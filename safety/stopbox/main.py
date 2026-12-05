@@ -6,7 +6,8 @@
 #   SELECT  -> steps the screen: screwdriver > cutter > tool 3 > tidy > dance (sends nothing)
 #   GO      -> runs what the screen shows (voice/intent). Does nothing while STOPPED.
 #   HOME    -> voice/intent home (ends the job, arm goes home. Not a safety stop.)
-# safety/estop is sent 10x per second all the time, so safety knows the box is alive.
+# safety/estop is sent 10x per second all the time, so safety knows the box is alive: over Wi-Fi, and over
+#   the USB cable as a line "HB <boot> <seq> <pressed 0/1>" that safety/usb_bridge.py on the Mac passes on.
 #
 # Screen, top (big): the button whose job is running (GO / HOME until the arm is done, RESUME / SELECT
 #   for 1.5 s), STOP while this box is stopped, otherwise the status: the supervisor's safety/state
@@ -32,7 +33,7 @@ PORT = 1883
 # -----------------------------------------------
 
 # Our wiring (from the pin test). The E doc uses GP14-18; only these numbers differ.
-PINS = {"stop": 15, "resume": 14, "select": 13, "go": 12, "home": 11}
+PINS = {"stop": 15, "resume": 14, "select": 13, "go": 10, "home": 11}   # GO moved off GP12 (faulty, Sat 5 Dec)
 
 # What SELECT steps through: (screen text, voice/intent message)
 CHOICES = [
@@ -343,8 +344,19 @@ def publish(topic, msg, quiet=False):
             set_conn("no broker")
 
 
+hb_seq = 0
+import os
+BOOT_ID = int.from_bytes(os.urandom(3), "big")   # new on every start: safety restarts its seq check
+
+
 def estop_msg():
-    return {"pressed": stopped}             # common/topics.md: {"pressed": bool, "ts"}
+    """common/topics.md: {"pressed": bool, "seq", "ts"}. The same message also goes out over the USB cable
+    (safety/usb_bridge.py on the Mac passes it on): Wi-Fi lagged up to 1 s at times (Sat 5 Dec), USB doesn't.
+    seq counts up (per start, BOOT_ID), so safety drops a late Wi-Fi copy of a message USB already delivered."""
+    global hb_seq
+    hb_seq += 1
+    print("HB", BOOT_ID, hb_seq, 1 if stopped else 0)
+    return {"pressed": stopped, "boot": BOOT_ID, "seq": hb_seq}
 
 
 def on_press(name):

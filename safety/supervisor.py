@@ -42,6 +42,7 @@ class Supervisor:
         self.max_age_s = max_age_s
         self.estop_pressed: bool | None = None
         self.estop_at: float | None = None
+        self.estop_seq: tuple | None = None    # (boot, seq) of the newest safety/estop
         self.hand_in_work: bool | None = None
         self.hand_at: float | None = None
         self.arm_action: str | None = None
@@ -56,6 +57,15 @@ class Supervisor:
         if not isinstance(msg, dict):
             msg = {}
         if topic == "safety/estop":
+            # The box sends each message twice (USB bridge and Wi-Fi) with the same boot + seq: a copy that
+            # arrives after a newer one is old news and is dropped, so a late Wi-Fi "false" can't undo a USB
+            # "true". A new boot id means the box restarted: its seq starts over.
+            seq, boot = msg.get("seq"), msg.get("boot")
+            if isinstance(seq, int) and not isinstance(seq, bool):
+                last = self.estop_seq
+                if last is not None and last[0] == boot and seq <= last[1]:
+                    return
+                self.estop_seq = (boot, seq)
             # Anything but a clear "false" counts as pressed.
             self.estop_pressed = msg.get("pressed") is not False
             self.estop_at = now
