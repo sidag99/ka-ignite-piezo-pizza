@@ -1,6 +1,7 @@
 {
   "_note": "A7: the arm base's turning axis on the mat (mm) and the arm's forward (+x) direction from mat +x, counter-clockwise (deg). Measured by A, committed by E. See common/topics.md, Bench positions.",
-  "x_mm": null,
-  "y_mm": null,
-  "yaw_deg": null
+  "x_mm": 306.6,
+  "y_mm": 491.0,
+  "yaw_deg": -89.63,
+  "_measured": "Sat 05 Dec 21:30: jaw tips on markers [2, 3], fit error max 4.7 mm (arm/measure_base.py); marker 2 touched with the head vertical, marker 3 about 27 deg off vertical (too far to go vertical)"
 }
