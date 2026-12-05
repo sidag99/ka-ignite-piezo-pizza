@@ -9,7 +9,7 @@ Copied from the build plan's Interfaces section. Change a topic only after telli
 | Device | Address | Runs |
 |---|---|---|
 | Siddharth's Mac | **192.168.10.27** (the broker: everyone connects here) | arm, broker, supervisor, orchestrator |
-| The Pi | 192.168.10.30 on Wi-Fi (Ethernet planned) | vision, gripper if B needs it, status screen |
+| The Pi | 192.168.10.29 Ethernet (also .30 on Wi-Fi) | cameras (sends frames to the Mac), gripper if B needs it, status screen |
 | D's laptop | fill in | voice |
 | Stop box (Pico 2 W) | 192.168.10.76 | stop button |
 
@@ -18,9 +18,12 @@ On the Mac, "Private Wi-Fi address" must be off for `Piezo`, or its address chan
 | Topic | Publisher | Rate | Payload |
 |---|---|---|---|
 | `voice/intent` | D | on event | `{"intent": "fetch"/"tidy"/"stop"/"resume"/"home"/"dance"/"upright"/"jaw_open"/"jaw_close"/"wrist_spin", "tool": "screwdriver"/"cutter"/"tool3"/"pencil"/"lip_balm"/"forceps"/null, "text": "heard words", "ts"}` |
-| `vision/tools` | C | 5 Hz | `{"tools": [{"id", "x_mm", "y_mm", "z_mm", "yaw_deg", "conf"}], "ts"}`, only tools on the mat, not in holders |
-| `vision/hand` | C | 10 Hz | `{"present": bool, "zone": "work"/"handover"/null, "dist_mm": number/null, "source": "depth"/"thermal"/"both", "ts"}` |
-| `cam/overhead` | C (Pi) | 5 Hz | `{"jpg": base64 JPEG, "w", "h", "ts"}`: the RealSense colour frame the tools code uses, `ts` = capture time. For the Mac's tool detector (`vision/mac/`) |
+| `vision/tools` | C (Mac from the switch-over; Pi until then) | 5 Hz | `{"tools": [{"id", "x_mm", "y_mm", "z_mm", "yaw_deg", "conf"}], "ts"}`, only tools on the mat, not in holders |
+| `vision/hand` | C (Mac from the switch-over, `vision/mac/ALL_ON_MAC.md`; Pi until then) | 10 Hz minimum, 19–30 Hz | `{"present": bool, "zone": "work"/"handover"/null, "dist_mm": number/null, "source": "depth"/"thermal"/"both", "ts"}` |
+| `cam/overhead` | C (Pi) | 5 Hz; 30 Hz from the switch-over | `{"jpg": base64 JPEG, "w", "h", "ts"}`: the RealSense colour frame the tools code uses, `ts` = capture time. For the Mac's tool detector (`vision/mac/`). From the switch-over (`vision/mac/ALL_ON_MAC.md`) also `"depth_png"`: depth aligned to colour, 320x240 uint16 mm PNG, base64, 0 = no reading, same capture |
+| `cam/side` | C (Pi) | 30 Hz | `{"jpg", "w", "h", "ts"}`: the table webcam (its own MJPEG frame), for hand detection on the Mac |
+| `cam/thermal` | C (Pi) | ~4 Hz | `{"c": [768 numbers, °C, 0.1 steps, 24 rows x 32 as the sensor gives them], "ts"}`; corrupt frames are not sent |
+| `cam/info` | C (Pi) | retained, on start + 1 Hz | `{"overhead": {"fx", "fy", "cx", "cy", "w", "h"}, "depth": {"w", "h"}, "ts"}`: RealSense colour intrinsics |
 | `cam/gripper` | C (Pi) | 5 Hz | `{"jpg", "w", "h", "ts"}` as `cam/overhead`, from the gripper (wrist) camera |
 | `vision/detections` | Mac detector (`vision/mac/`) | per overhead frame | `{"frame_ts", "boxes": [{"id": "screwdriver"/"cutter"/"tool3"/"pencil"/"lip_balm"/"forceps", "conf", "x0", "y0", "x1", "y1"}], "ts"}`: boxes in the pixels of the `cam/overhead` frame with that `ts`. Only C's tools code reads it: it measures each tool inside its box and publishes `vision/tools`; boxes older than 1 s count as none |
 | `gripper/seen` | Mac detector (`vision/mac/`) | 5 Hz | `{"tool": "screwdriver"/"cutter"/"tool3"/"pencil"/"lip_balm"/"forceps"/null, "conf", "ts"}`: what the gripper camera sees between the jaws |
