@@ -61,13 +61,16 @@ try:
         col, dep = cam.frames()                             # raises if the RealSense stops -> exit
         now = time.time()
         draw = col.copy() if (args.show or args.snap) else None
+        hand_ran = False
         if hands and now >= next_hand:
             next_hand = now + 1.0 / HAND_HZ
             send("vision/hand", hands.find(col, dep, draw))
+            hand_ran = True
+            if args.dry: print("  hand detail", hands.detail, flush=True)
         if tools and now >= next_tools:
             next_tools = now + 1.0 / TOOLS_HZ
             send("vision/tools", tools.find(col, dep, draw))
-        if args.snap and now >= next_snap and draw is not None:
+        if args.snap and now >= next_snap and draw is not None and (hand_ran or not hands):   # snap with the overlay
             next_snap = now + 1.0
             cv2.imwrite(args.snap % int(now) if "%" in args.snap else args.snap, draw)   # "snap_%d.jpg" keeps them all
         if args.show:

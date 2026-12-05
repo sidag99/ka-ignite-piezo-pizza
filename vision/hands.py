@@ -95,6 +95,7 @@ class HandFinder:
         self.base_xy = load_common("arm_base")
         self.lm = _landmarker()
         self.t0 = time.time()
+        self.detail = {}
         # side camera + thermal only make sense once the hand-over spot is known (C6 aims them at it)
         self.side = SideCam() if (side and self.spot) else None
         self.thermal = Thermal() if (thermal and self.spot) else None
@@ -202,6 +203,8 @@ class HandFinder:
             allp = np.vstack(hands)
             dist = round(float(np.min(np.hypot(allp[:, 0] - self.base_xy["x_mm"], allp[:, 1] - self.base_xy["y_mm"]))), 0)
         source = "both" if (over and thermal_hands) else ("thermal" if thermal_hands else "depth")
+        self.detail = {"depth": len(depth_hands), "mediapipe": len(mp_hands), "side": int(side_hand), "warm": int(warm),
+                       "raised_not_at_edge": len(others)}
         if draw is not None:
             cv2.polylines(draw, [np.int32(self.cam.mat_polygon_px())], True, (0, 255, 255), 1)
             txt = f"hand: {zone or 'none'} (depth {len(depth_hands)}, mediapipe {len(mp_hands)}, side {int(side_hand)}, warm {int(warm)})"
