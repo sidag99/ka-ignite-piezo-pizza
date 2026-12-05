@@ -86,6 +86,9 @@ def thermal_img(hf):
     if th is None or th.frame is None:
         cv2.putText(out, "thermal off", (150, 180), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (200, 200, 200), 2); return out
     t = th.frame
+    # show it the way the webcam sees it: the mount is upside down; calib_thermal.json's signs say which axes flip
+    if th.A[1, 1] < 0: t = t[::-1, :]
+    if th.A[0, 0] < 0: t = t[:, ::-1]
     lo, hi = float(np.median(t)) - 2, max(float(t.max()), float(np.median(t)) + 6)
     n = np.clip((t - lo) / (hi - lo) * 255, 0, 255).astype(np.uint8)
     out = cv2.applyColorMap(cv2.resize(n, (480, 360), interpolation=cv2.INTER_CUBIC), cv2.COLORMAP_INFERNO)
