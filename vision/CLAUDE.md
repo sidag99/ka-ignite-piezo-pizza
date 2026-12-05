@@ -34,7 +34,7 @@ Owner: KD (GitHub `phoenix-kd`). Workstream C only; follow the root `CLAUDE.md` 
 | C4 markers | printed from the exact-50 mm vector PDF (an earlier print shrank to 48 mm from printer scaling); confirm 50.0 mm and taped |
 | C5 overhead stand | open |
 | C6 thermal + table cam at hand-over spot | open |
-| C7 calibration (`calibrate.py`) | done Sat 18:00: `python calibrate.py 554 400` (tape: W 0→1 = 554 mm, H 0→3 = 400 mm). All 4 markers map within 0.6 mm. Camera still at an angle, not straight down; re-run if it moves |
+| C7 calibration (`calibrate.py`) | done Sat 18:00, re-run Sat 20:00 (moved < 4 mm, markers within 0.4 mm): `python calibrate.py 554 400` (tape: W 0→1 = 554 mm, H 0→3 = 400 mm). All 4 markers map within 0.6 mm. Camera still at an angle, not straight down; re-run if it moves |
 | C8 tools (`tools.py`) | runs on hardware at 5 Hz (dry run). Ignores blobs off the mat (MAT_MARGIN_MM 40). Heights and parallax use a 3D mat plane fitted from depth at start-up (camera is tilted ~40°; one mat distance gave 38 mm for flat pliers, now ~3 mm). Sat 18:15 test: needle-nose pliers with red/black handles and no green tape are reported as `screwdriver` (one handle only) at (300, 236) mm; tape them green to be `tool3`. HSV ranges still untuned |
 | C9 accuracy | open |
 | C10 hands (`hands.py`) | written Sat 18:30, run through `vision_node.py`: depth person-edge rule (raised > 40 mm, connected past the 0→1 edge; robot arm on the far side never counts) + MediaPipe Hands 1.3.0 on the overhead colour; side cam + thermal only once the hand-over spot is set. Empty mat: no false hand in 86 s at 10 Hz. **Not yet tested with a real hand** |
