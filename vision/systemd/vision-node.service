@@ -2,6 +2,7 @@
 # (a camera unplugged -> fail-safe exit -> it comes back once the camera is plugged in again).
 # Install:  cp systemd/vision-node.service ~/.config/systemd/user/ && systemctl --user daemon-reload
 #           systemctl --user enable --now vision-node
+# Log: tail -f /tmp/vision-node.log    State: systemctl --user status vision-node
 # Arguments come from vision/node.env (VISION_ARGS). Stop it before running calibrate*.py or tests:
 #           systemctl --user stop vision-node
 [Unit]
@@ -14,6 +15,9 @@ WorkingDirectory=%h/ka-ignite-piezo-pizza/vision
 EnvironmentFile=%h/ka-ignite-piezo-pizza/vision/node.env
 ExecStart=%h/vision-venv/bin/python -u vision_node.py $VISION_ARGS
 Restart=always
+# The Pi keeps no user journal: output goes to /tmp/vision-node.log (emptied at each start; lost at reboot)
+StandardOutput=truncate:/tmp/vision-node.log
+StandardError=inherit
 RestartSec=2
 
 [Install]
