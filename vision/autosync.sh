@@ -3,7 +3,7 @@
 # 1. Commits changes under vision/ only (never other workstreams' folders or common/).
 # 2. Pulls teammates' commits (rebase, local edits elsewhere are stashed and restored).
 # 3. Pushes to origin main.
-# Skips quietly while a rebase/merge is in progress or when not on main. Log: journalctl --user -u vision-autosync
+# Skips quietly while a rebase/merge is in progress or when not on main. Log: systemctl --user status vision-autosync.service
 set -u
 cd "$(dirname "$0")/.." || exit 1
 exec 9>/tmp/vision-autosync.lock

@@ -19,7 +19,7 @@ Owner: KD (GitHub `phoenix-kd`). Workstream C only; follow the root `CLAUDE.md` 
 ## Auto-sync (git)
 
 `vision/autosync.sh` runs every minute (systemd user timer `vision-autosync.timer` on the Pi): commits anything changed under `vision/` as "vision: auto-sync …", pulls teammates' commits with rebase, pushes to `main`. It never stages files outside `vision/`. It skips while a rebase/merge is in progress or off `main`; on a conflict it aborts and logs.
-- Log: `journalctl --user -u vision-autosync -n 20`
+- Last runs: `systemctl --user status vision-autosync.service` (the user journal isn't kept, so only recent lines show)
 - Pause / resume: `systemctl --user stop vision-autosync.timer` / `systemctl --user start vision-autosync.timer`
 - So half-finished edits get pushed within a minute; pause it for risky changes.
 - `calib.json` is committed: it matches the camera's current position only.
