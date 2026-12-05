@@ -35,7 +35,7 @@ MIN_HAND_PX = 250         # at half resolution (320x240)
 STATIC_MM = 25            # off the mat: closer than the start-up depth by less than this = static clutter
 WARM_ABOVE_C = 4.0        # warm = this much above the thermal frame median (a hand reads 26-30 C at ~0.6 m, room ~20 C)
 WARM_PAD_PX = 30          # thermal is ~1 thermal px (~24 webcam px) off; widen the webcam hand box by this
-THERMAL_MAX_AGE_S = 1.5
+THERMAL_MAX_AGE_S = 1.0         # 2 missed thermal frames (2 fps) -> stop
 SIDE_MAX_AGE_S = 0.5
 MP_MAX_AGE_S = 0.5         # overhead MediaPipe result older than this -> stop (fail-safe)
 MP_MARGIN_MM = 60         # MediaPipe hand counts if a landmark lands on the mat + this margin

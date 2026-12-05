@@ -38,7 +38,7 @@ Owner: KD (GitHub `phoenix-kd`). Workstream C only; follow the root `CLAUDE.md` 
 | C8 tools (`tools.py`) | runs on hardware at 5 Hz (dry run). Ignores blobs off the mat (MAT_MARGIN_MM 40). Heights and parallax use a 3D mat plane fitted from depth at start-up (camera is tilted ~40°; one mat distance gave 38 mm for flat pliers, now ~3 mm). Sat 18:15 test: needle-nose pliers with red/black handles and no green tape are reported as `screwdriver` (one handle only) at (300, 236) mm; tape them green to be `tool3`. HSV ranges still untuned |
 | C9 accuracy | open |
 | C10 hands (`hands.py`) | written Sat 18:30, run through `vision_node.py`: depth person-edge rule (raised > 40 mm, connected past the 0→1 edge; robot arm on the far side never counts) + MediaPipe Hands 1.3.0 on the overhead colour; side cam + thermal only once the hand-over spot is set. Empty mat: no false hand in 86 s at 10 Hz. **Not yet tested with a real hand** |
-| C11 fail-safe | `vision_node.py` exits when the RealSense, side cam or thermal (when in use) stops, so both topics stop. Not yet tested by unplugging |
+| C11 fail-safe | tested Sat 20:21 by unplugging, node running at 29 Hz: table webcam -> last message 0.45 s after the USB disconnect, exit 'side camera stopped'; RealSense -> last message 6 ms before the disconnect, the driver then hangs ~17 s, so `vision_node.py` has a 1.5 s no-frame watchdog (exit code 2, 1.7 s after); thermal SDA wire pulled -> exit 'thermal camera stopped' (stale limit now 1.0 s = 2 missed frames); webcam missing at start-up -> node refuses to start. Nothing restarts the node yet (run it under systemd with Restart=always before the demo) |
 
 ## Open items
 
