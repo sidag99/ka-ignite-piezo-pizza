@@ -85,7 +85,8 @@ class Thermal(threading.Thread):
 
 
 class SideCam(threading.Thread):
-    """Table webcam: a thread keeps the newest frame; hands() runs MediaPipe on it and returns the hands over the mat."""
+    """Table webcam. Its own thread grabs frames and runs MediaPipe on the newest one, so it works in parallel with
+    the overhead camera. hands() returns the latest result; raises if that result is older than SIDE_MAX_AGE_S."""
     def __init__(self, W, Hm, dev=SIDE_CAM):
         super().__init__(daemon=True)
         self.H = np.array(json.load(open(os.path.join(HERE, "calib_side.json")))["H"])
@@ -96,32 +97,35 @@ class SideCam(threading.Thread):
         if not self.cap.isOpened():
             raise RuntimeError(f"side camera {dev} not found")
         self.lm = _landmarker()
-        self.img, self.at = None, 0.0
+        self.result, self.at, self.dt = None, 0.0, 0.0      # (hands, frame), frame time, MediaPipe time
         self.start()
-        for _ in range(30):
-            if self.img is not None: break
+        for _ in range(50):
+            if self.result is not None: break
             time.sleep(0.1)
 
     def run(self):
+        t0 = time.time()
         while True:
             ok, img = self.cap.read()
-            if ok: self.img, self.at = img, time.time()
-            else: time.sleep(0.05)
+            if not ok:
+                time.sleep(0.05); continue
+            at = time.time()
+            r = self.lm.detect_for_video(mp.Image(image_format=mp.ImageFormat.SRGB, data=cv2.cvtColor(img, cv2.COLOR_BGR2RGB)),
+                                         int((at - t0) * 1000))
+            out = []
+            for lms in r.hand_landmarks:
+                px = np.float32([[p.x * 640, p.y * 480] for p in lms])
+                xy = cv2.perspectiveTransform(px.reshape(-1, 1, 2), self.H).reshape(-1, 2)
+                m = MP_MARGIN_MM
+                if np.any((xy[:, 0] > -m) & (xy[:, 0] < self.W + m) & (xy[:, 1] > -m) & (xy[:, 1] < self.Hm + m)):
+                    out.append((px, xy))
+            self.result, self.at, self.dt = (out, img), at, time.time() - at
 
-    def hands(self, t_ms):
+    def hands(self, t_ms=None):
         """[(webcam landmark pixels (21x2), rough mat xy (21x2))] for hands over the mat, and the frame."""
-        if time.time() - self.at > SIDE_MAX_AGE_S:
+        if self.result is None or time.time() - self.at > SIDE_MAX_AGE_S:
             raise RuntimeError("side camera stopped")
-        img = self.img
-        r = self.lm.detect_for_video(mp.Image(image_format=mp.ImageFormat.SRGB, data=cv2.cvtColor(img, cv2.COLOR_BGR2RGB)), t_ms)
-        out = []
-        for lms in r.hand_landmarks:
-            px = np.float32([[p.x * 640, p.y * 480] for p in lms])
-            xy = cv2.perspectiveTransform(px.reshape(-1, 1, 2), self.H).reshape(-1, 2)
-            m = MP_MARGIN_MM
-            if np.any((xy[:, 0] > -m) & (xy[:, 0] < self.W + m) & (xy[:, 1] > -m) & (xy[:, 1] < self.Hm + m)):
-                out.append((px, xy))
-        return out, img
+        return self.result
 
 
 class HandFinder:
