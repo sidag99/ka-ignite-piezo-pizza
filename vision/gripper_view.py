@@ -1,15 +1,24 @@
-"""Gripper (arm) camera viewer for the VNC desktop, with a dropout log. Not part of the vision node.
+"""Gripper (arm) camera viewer, with a dropout log. Not part of the vision node.
 
-    python gripper_view.py            q or Esc closes
+    python gripper_view.py                     q or Esc closes. Shows cam/gripper from the broker (cam_server.py
+                                               sends it): works on the Pi (VNC) and on the Mac, and never takes
+                                               the camera away from cam_server
+    python gripper_view.py --direct            opens the camera itself: ONLY while cam-server is stopped
+    python gripper_view.py --host localhost    on the Mac (default broker: 192.168.10.27)
 Shows the live picture with fps and frame gaps. Every frame gap > GAP_S and every disconnect / reconnect is
 printed with a timestamp (and kept in /tmp/gripper_cam.log), so you can see whether arm moves disturb the camera.
 Reconnects by itself when the camera comes back (by-path name: keep it in the same USB port).
 """
-import os, time
+import argparse, base64, json, os, threading, time
 import numpy as np, cv2
 
+ap = argparse.ArgumentParser()
+ap.add_argument("--direct", action="store_true", help="open the camera itself (only while cam-server is stopped)")
+ap.add_argument("--host", default="192.168.10.27")
+args = ap.parse_args()
+
 DEV = "/dev/v4l/by-path/platform-xhci-hcd.1-usb-0:1:1.0-video-index0"   # gripper camera (see CLAUDE.md)
-GAP_S = 0.25
+GAP_S = 0.25 if args.direct else 0.5     # cam/gripper comes at 5 Hz
 LOG = open("/tmp/gripper_cam.log", "a", buffering=1)
 
 
@@ -18,7 +27,38 @@ def log(msg):
     print(line, flush=True); LOG.write(line + "\n")
 
 
+class MqttCam:
+    """cam/gripper from the broker, with the VideoCapture calls this viewer uses."""
+    def __init__(self):
+        import paho.mqtt.client as mqtt
+        self.cv, self.frame, self.n = threading.Condition(), None, 0
+        c = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
+        c.on_connect = lambda cl, *a: cl.subscribe("cam/gripper")
+        c.on_message = self._on
+        c.connect(args.host, 1883, 10); c.loop_start()
+
+    def _on(self, c, u, m):
+        with self.cv:
+            self.frame, self.n = m.payload, self.n + 1; self.cv.notify_all()
+
+    def read(self):
+        with self.cv:
+            n = self.n
+            if not self.cv.wait_for(lambda: self.n > n, timeout=1.0):
+                return False, None
+            d = json.loads(self.frame)
+        img = cv2.imdecode(np.frombuffer(base64.b64decode(d["jpg"]), np.uint8), cv2.IMREAD_COLOR)
+        return img is not None, img
+
+    def release(self):
+        pass
+
+
+mqtt_cam = None if args.direct else MqttCam()
+
+
 def open_cam():
+    if mqtt_cam: return mqtt_cam
     if not os.path.exists(DEV): return None
     cap = cv2.VideoCapture(DEV, cv2.CAP_V4L2)
     cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640); cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480); cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
