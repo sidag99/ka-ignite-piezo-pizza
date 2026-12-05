@@ -47,7 +47,8 @@ MAX_BOX_FRAC = 0.25      # a box over a quarter of the picture is the mat or the
 NAME_SIM = 0.80          # cosine similarity to the nearest reference photo, below = not one of ours
 CROP_PAD = 0.15          # crop a little past the box so the whole tool is in the reference
 REF_TURNS = tuple(range(0, 360, 45))   # each overhead reference photo is compared at these turns
-STALE_S = 1.0            # skip frames older than this (the Pi's ts); the Pi also empties tools on stale boxes
+STALE_S = 1.0            # skip frames this much later than the quickest seen (clocks aren't synced; as remote.py)
+OVERHEAD_HZ = 5.0       # the Pi sends 30 Hz; tools lie still, so 5 Hz is plenty
 GRIPPER_HZ = 5.0
 
 DEV = "mps" if torch.backends.mps.is_available() else "cpu"
@@ -222,7 +223,8 @@ def run(args) -> None:
     cli.connect(args.host, args.port)
     cli.loop_start()
     stats = {"overhead": 0, "gripper": 0, "stale": 0}
-    last_print = last_gripper = time.time()
+    last_print = last_gripper = last_overhead = time.time()
+    min_lag: dict[str, float] = {}
     try:
         while True:
             for cam, payload in latest.take(1.0).items():
@@ -231,10 +233,13 @@ def run(args) -> None:
                 except (ValueError, KeyError, TypeError) as e:
                     print(f"bad {cam} frame: {e}")
                     continue
-                if img is None or time.time() - ts > STALE_S:
+                lag = time.time() - ts                      # clock offset + network delay
+                min_lag[cam] = min(min_lag.get(cam, lag), lag)
+                if img is None or lag - min_lag[cam] > STALE_S:
                     stats["stale"] += 1
                     continue
-                if cam == "overhead":
+                if cam == "overhead" and time.time() - last_overhead >= 1.0 / OVERHEAD_HZ:
+                    last_overhead = time.time()
                     dets = det.overhead(img)
                     cli.publish("vision/detections", json.dumps({"frame_ts": ts, "boxes": dets, "ts": time.time()}))
                     if args.view:
@@ -244,6 +249,8 @@ def run(args) -> None:
                     last_gripper = time.time()
                     tool, s = det.gripper(img)
                     cli.publish("gripper/seen", json.dumps({"tool": tool, "conf": round(s, 3), "ts": time.time()}))
+                else:
+                    continue
                 stats[cam] += 1
             if time.time() - last_print >= 5:
                 dt = time.time() - last_print
