@@ -6,6 +6,7 @@ Run on the Pi from this folder (needs calib.json from calibrate.py; the camera m
     python vision_node.py --dry --show                 + debug window (VNC)
     python vision_node.py --dry --snap out.jpg         + save one annotated picture every second
     python vision_node.py --host ... --view /dev/shm/vision_view.jpg   + live picture for viewer.py (VNC)
+    python vision_node.py --remote --host localhost --hand-hz 30     on the Mac, cameras from the Pi's cam_server.py
     --no-tools / --no-hands / --no-side / --no-thermal to switch parts off
 Start with the mat clear of hands: the first second records the empty-mat depth.
 
@@ -25,6 +26,7 @@ ap.add_argument("--show", action="store_true", help="debug window (VNC)")
 ap.add_argument("--snap", help="save an annotated picture here every second")
 ap.add_argument("--view", help="write a live annotated picture here ~10 times a second (e.g. /dev/shm/vision_view.jpg; watch it with viewer.py)")
 ap.add_argument("--hand-hz", type=float, default=19, help="vision/hand rate (contract >= 10; 30 = every frame, runs the Pi hot)")
+ap.add_argument("--remote", action="store_true", help="cameras from the Pi's cam_server.py over MQTT (on the Mac; see mac/ALL_ON_MAC.md)")
 ap.add_argument("--no-tools", action="store_true")
 ap.add_argument("--no-hands", action="store_true")
 ap.add_argument("--no-side", action="store_true", help="don't use the side camera")
@@ -34,7 +36,13 @@ HAND_HZ = args.hand_hz
 
 TOOLS_HZ = 5
 
-cam = Overhead()
+feed = None
+if args.remote:
+    from remote import Feed, RemoteOverhead, RemoteCap, RemoteThermal
+    feed = Feed(args.host, args.port)
+    cam = RemoteOverhead(feed)
+else:
+    cam = Overhead()
 print(cam.info(), flush=True)
 tools = hands = None
 if not args.no_tools:
@@ -42,7 +50,9 @@ if not args.no_tools:
     tools = ToolFinder(cam)
 if not args.no_hands:
     from hands import HandFinder
-    hands = HandFinder(cam, side=not args.no_side, thermal=not args.no_thermal, side_hz=HAND_HZ)
+    hands = HandFinder(cam, side=not args.no_side, thermal=not args.no_thermal, side_hz=HAND_HZ,
+                       side_cap=RemoteCap(feed) if feed else None,
+                       thermal_factory=(lambda: RemoteThermal(feed)) if feed else None)
     print(hands.status(), flush=True)
 
 pub = None
