@@ -1,0 +1,145 @@
+# KA:IGNITE — Piezo Pizza · E: Safety, network and bench
+
+Dec 4, 2026 · @Siddharth Agarwal
+
+## Your job
+
+You're the glue and the brakes. You set up the network everyone needs first, build the stop button, write the safety code that can always stop the arm, set up the bench, and write the "brain" that runs the demo steps in order. You also run the team meetings at each gate.
+
+**Your parts:** Cudy router, switched power strip, the Pico, the small LED screen, 1 push button (get a second from the venue), building supplies (more from the venue), cables, powered USB hubs, ESD mat, the demo tools (check we have them: screwdriver set, flush cutter, pliers, wire stripper). You also need a **micro-USB cable** for the Pico (get one at the help desk).
+
+**Your folders:** `safety/`, `orchestrator/`, and the shared `common/` (only you change it).
+
+**You work with:** everyone. Each person's messages come to your code; your code tells the arm and gripper what to do.
+
+## We are 4: you also do D (voice and screen)
+
+You own this doc and the [D: Voice and screen](https://claude.ai/artifact/HeoVM4BgMCLBaEMrXGMwFB) doc. Work in this order, jumping between the two docs:
+
+1. **Tonight:** E1 network → E2 broker on the Mac → E3 off switch → E4 repo → D1 → D2 → D3.
+2. **Saturday morning:** E5 stop box (send the box file to B early) → D4 → D5 → D6 (the keyboard backup is needed for G1) → E6 safety code → E7 bench (once C's markers are down) → E8 fetch flow → E9 run G1.
+3. **Saturday afternoon:** E10 hand stop → D7 → E11 tidy flow → D8 status screen → D9 noise test → E12 run G2.
+4. **Saturday evening:** E12 run G3 and film the backup video.
+
+If you fall behind, drop D8 (status screen) first, then D9: the keyboard works for the demo.
+
+## Tonight, before G0 (Fri 23:00)
+
+### E1 · Network (do this first, everyone waits on it)
+
+**Do:**
+
+1. Plug in the Cudy router. Name its Wi-Fi `piezo-pizza`, set a password, post it in the team chat.
+2. If its setup page has a "WISP" or "repeater" mode, connect it to KA-Wlan: then our whole network has internet. If not, D's laptop uses venue Wi-Fi for internet.
+3. Give fixed addresses in the router settings: Siddharth's Mac (arm and message hub) ends in .10, the Pi (cameras) .11, D's laptop .12, stop box .13. On the Mac, turn off "Private Wi-Fi address" for piezo-pizza (Wi-Fi settings → Details), or its address keeps changing.
+
+**Done when:** everyone's laptop, the Mac and the Pi are on `piezo-pizza`.
+
+- [ ] E1 done
+
+### E2 · Message broker on the Mac
+
+**Do:** on Siddharth's Mac, install Mosquitto (brew install mosquitto). In /opt/homebrew/etc/mosquitto/mosquitto.conf add four lines: listener 1883 0.0.0.0, allow\_anonymous true, listener 9001, protocol websockets. Start it with brew services start mosquitto, and click Allow if the Mac's firewall asks.
+
+**Done when:** `python common/fake_bus.py --fake all --host <Mac address>` on one laptop shows up in `fake_bus.py --listen` on another.
+
+- [ ] E2 done
+
+### E3 · The hard off switch
+
+**Do:** put the switched power strip at the front edge of the bench where anyone can reach it. Only the arms' power supplies (main arm and leader arm) plug into it. The Mac, the Pi, the router and laptops plug in elsewhere so they stay on.
+
+**Done when:** switching the strip off stops the arm instantly.
+
+- [ ] E3 done
+
+### E4 · Share the repo
+
+**Do:** put the `ka-ignite-piezo-pizza` repo on GitHub (private) and add your teammates.
+
+**Done when:** everyone has cloned it.
+
+- [ ] E4 done
+
+**At G0 (you run it):** everyone shows their piece working alone, and every device is on the network.
+
+## Before G1 (Sat 12:00)
+
+### E5 · Build the stop box
+
+**Do:**
+
+1. Design a small box with two button holes and a window for the OLED; send the file to B to print. Also a big red cap (about 30 mm) that sits over a small push button = STOP, and a smaller green cap = RESUME.
+2. Solder both buttons onto a piece of stripboard with a wire to each leg. Cover the joints with heat-shrink.
+3. Wire to the Pico 2 W with jumper wires: STOP button between GP14 and GND, RESUME between GP15 and GND. Small LED screen (if it's a 4-pin I2C screen): SDA → GP4, SCL → GP5, VCC → 3V3(OUT), GND → GND. Check its label first.
+4. Power the Pico with the micro-USB cable from a USB hub or power bank.
+5. Program it (MicroPython): join `piezo-pizza`, send `safety/estop` 5 times a second. Pressing STOP keeps sending "pressed" until RESUME is pressed. The screen shows RUN or STOP in big letters. Check our Pico is a Pico W (it has Wi-Fi; "W" is printed on the board). If it's a plain Pico, plug it into the Mac by USB and send the same messages over USB serial instead.
+6. Hot-glue everything inside the box.
+
+**Done when:** 20 presses in a row each show up correctly.
+
+- [ ] E5 done
+
+### E6 · Safety code
+
+**Do:** on the Mac, write the safety supervisor (it runs next to the arm, so no network sits between them). It sends `safety/state` 10 times a second: STOP if the stop box is pressed, or if no stop-box message came for 0.5 s. Otherwise RUN. (Hand detection comes in E10.)
+
+**Done when:** pressing STOP, and unplugging the stop box, each send STOP within 0.5 s.
+
+- [ ] E6 done
+
+### E7 · Set up the bench
+
+**Do:**
+
+1. Lay the ESD mat flat and tape its corners. (C tapes the 4 markers on it first thing Saturday.)
+2. Design 3 tool holders (a raised cradle with a V-slot and sloped sides, so a tool lowered a bit off-centre slides into place); send them to B to print.
+3. Tape the holders down within the arm's reach. Measure their positions on the mat and write them in `common/holders.json`.
+4. Put coloured tape on the tool handles: red screwdriver, blue cutter, green tool 3, away from where the gripper holds.
+5. Tape an outline of the work area and mark the hand-over spot.
+
+**Done when:** holders are fixed and `holders.json` is filled in.
+
+- [ ] E7 done
+
+### E8 · The fetch flow
+
+**Do:** in `orchestrator/`, write the fetch steps: command "fetch screwdriver" → tell arm `pick_from_holder` → `go_handover` (slow) → tell gripper `release_on_tug` → once released, say "Here you go" (`ui/say`) → arm `home`. If nobody takes it within 20 s, say so and put it back.
+
+**Done when:** with fake messages, the steps run in the right order.
+
+- [ ] E8 done
+
+### E9 · Run G1
+
+**Do:** at 12:00, test with A and B: key 1 → arm fetches the screwdriver, holds it out, lets go when pulled, goes home. Test the stop box and the power strip too.
+
+**Done when:** 5 out of 5 runs work, and both stops work every time.
+
+- [ ] E9 done
+
+## Before G2 (Sat 17:00) and G3 (Sat 23:00)
+
+### E10 · Stop for hands
+
+**Do:** add to the safety code: STOP if C reports a hand in the work area while the arm is moving (except at the hand-over spot during a hand-over), or if C's hand messages stop for 0.5 s.
+
+**Done when:** putting your hand in the work area stops the arm within 0.3 s.
+
+- [ ] E10 done
+
+### E11 · The tidy flow
+
+**Do:** when C sees a tool on the mat and no hand for 2 seconds (or someone says "tidy up"): arm `pick_at` the tool's position → `place_in_holder` → `home`. If the grab fails twice, say "I couldn't pick up the cutter, please put it back." After STOP and RESUME, the arm goes home first, then continues.
+
+**Done when:** a tool dropped on the mat goes back 4 times out of 5.
+
+- [ ] E11 done
+
+### E12 · Run G2 and G3
+
+**Do:** at 17:00, run G2: spoken fetch for each tool, tidy, hand stop. At 23:00, run G3: the whole demo script 5 times in a row without touching code, then film a backup video (ask anyone in the shot first).
+
+**Done when:** both meetings pass and the video is saved in two places.
+
+- [ ] E12 done

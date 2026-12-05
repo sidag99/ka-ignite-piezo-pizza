@@ -6,8 +6,9 @@ A voice-controlled robot arm that hands you tools on request, handle first, and 
 
 - **Start here (read first):** https://claude.ai/artifact/ABorjZKA41cYbF2B6YV6wB
 - **Your task doc:** [A arm](https://claude.ai/artifact/GAAkVvno4hfbaVpN5C55Gx) · [B gripper](https://claude.ai/artifact/UFgj8UtdSuz3zbrRmrhVLz) · [C perception](https://claude.ai/artifact/MVpSU32Vcx1m5dmB1EgZ29) · [D voice and screen](https://claude.ai/artifact/HeoVM4BgMCLBaEMrXGMwFB) · [E safety, network and bench](https://claude.ai/artifact/7eACBNqpHcgAav3tuDzUwi)
-- **Full technical plan (reference):** https://claude.ai/artifact/T747uYeHvkMoywu7DhVyWe ([PDF copy](docs/KA-IGNITE-Piezo-Pizza-Build-Plan.pdf))
-- **Parts list:** [docs/Piezo-Pizza-Parts-List.pdf](docs/Piezo-Pizza-Parts-List.pdf)
+- **Full technical plan (older, reference only):** https://claude.ai/artifact/T747uYeHvkMoywu7DhVyWe
+- **Parts list:** https://claude.ai/artifact/MvY7aPLT7DX5bpV1KRd3u6
+- **Snapshots in this repo:** [`docs/`](docs/) has Markdown copies of Start Here, A–E and the Parts List (Sat 5 Dec). The claude.ai docs are the ones we edit; these copies can be out of date.
 - **Message contract:** [common/topics.md](common/topics.md)
 
 ## Workstreams and folders
