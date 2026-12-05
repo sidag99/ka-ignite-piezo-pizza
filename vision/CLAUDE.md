@@ -37,12 +37,14 @@ Owner: KD (GitHub `phoenix-kd`). Workstream C only; follow the root `CLAUDE.md` 
 | C7 calibration (`calibrate.py`) | done Sat 18:00: `python calibrate.py 554 400` (tape: W 0→1 = 554 mm, H 0→3 = 400 mm). All 4 markers map within 0.6 mm. Camera still at an angle, not straight down; re-run if it moves |
 | C8 tools (`tools.py`) | runs on hardware at 5 Hz (dry run). Ignores blobs off the mat (MAT_MARGIN_MM 40). Heights and parallax use a 3D mat plane fitted from depth at start-up (camera is tilted ~40°; one mat distance gave 38 mm for flat pliers, now ~3 mm). Sat 18:15 test: needle-nose pliers with red/black handles and no green tape are reported as `screwdriver` (one handle only) at (300, 236) mm; tape them green to be `tool3`. HSV ranges still untuned |
 | C9 accuracy | open |
-| C10 hands (`hands.py`) | not written; needs the hand-over spot's mat coordinates |
-| C11 fail-safe | `tools.py` exits on camera loss; same rule needed in `hands.py` |
+| C10 hands (`hands.py`) | written Sat 18:30, run through `vision_node.py`: depth person-edge rule (raised > 40 mm, connected past the 0→1 edge; robot arm on the far side never counts) + MediaPipe Hands 1.3.0 on the overhead colour; side cam + thermal only once the hand-over spot is set. Empty mat: no false hand in 86 s at 10 Hz. **Not yet tested with a real hand** |
+| C11 fail-safe | `vision_node.py` exits when the RealSense, side cam or thermal (when in use) stops, so both topics stop. Not yet tested by unplugging |
 
 ## Open items
 
 - Hand-over spot position in the mat frame (from E or measure it) for `vision/hand` zone logic.
 - `common/holders.json` is filled by E (E5); `tools.py` reads it and skips tools within 40 mm of their holder.
 - Fixed IPs / Ethernet with E before G2.
-- MediaPipe may not install on Python 3.13 (Trixie); fall back to depth-only hand detection for C10.
+- MediaPipe 1.3.0 installs and runs on Python 3.13 (Trixie).
+- One process must own the RealSense: run `vision_node.py`, not separate tools/hands scripts.
+- `dist_mm` in vision/hand = mat distance from the closest hand point to the arm base (null until `common/arm_base.json` is set); not defined in the contract, nobody reads it yet.
