@@ -11,7 +11,11 @@ Tasks: C1–C9 in the build plan. Code against `common/topics.md`; test alone wi
 | `rs_live.py` | C3 | RealSense colour + depth viewer (VNC) |
 | `thermal_test.py`, `thermal_live.py` | C3 | MLX90640 check and live viewer |
 | `calibrate.py` | C7 | `python calibrate.py <W_mm> <H_mm>` (marker 0→1 and 0→3, centre to centre) → `calib.json` |
-| `vision_node.py` | C8, C10, C11 | **The one to run.** Owns the RealSense, publishes `vision/tools` (5 Hz) and `vision/hand` (10 Hz): `python vision_node.py --host 192.168.10.27`. Debug: `--dry --show` (VNC) or `--dry --snap out.jpg`; parts off: `--no-tools`, `--no-hands`, `--no-side`, `--no-thermal` |
+| `vision_node.py` | C8, C10, C11 | **The one to run.** Owns the RealSense (30 fps), table webcam and thermal camera, publishes `vision/tools` (5 Hz) and `vision/hand` (every frame, ~29 Hz). Exits when any camera stops (fail-safe): `python vision_node.py --host 192.168.10.27`. Debug: `--dry --show` (VNC) or `--dry --snap out.jpg`; parts off: `--no-tools`, `--no-hands`, `--no-side`, `--no-thermal` |
+| `systemd/vision-node.service`, `node.env` | C11 | Runs the node at boot and restarts it 2 s after any exit. `systemctl --user enable --now vision-node`; args in `node.env`; log `/tmp/vision-node.log` |
+| `calibrate_side.py` | C6 | Table webcam -> mat frame from the marker corners (`calib_side.json`, check picture `calib_side_check.jpg`). Re-run if the webcam moves |
+| `calibrate_thermal.py` | C6 | Thermal (32x24) -> webcam pixels from a 45 s hand wave (`calib_thermal.json`). Refuses to save a run that covers too little of the picture |
+| `thermal_readout.py` | C6 | Live thermal max temperature and warm-blob position, for aiming the thermal camera |
 | `mat.py` | C7 | Overhead camera + mat geometry (calib.json, 3D mat plane fitted at start-up, pixel → mat mm) |
 | `tools.py` | C8 | Tool finder by colour tape (used by `vision_node.py`) |
 | `hands.py` | C10 | Hand finder: overhead depth with the person-edge rule + MediaPipe Hands on the overhead colour; side camera + thermal at the hand-over spot once `common/handover_spot.json` is set |

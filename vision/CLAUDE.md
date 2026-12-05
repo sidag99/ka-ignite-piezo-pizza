@@ -16,6 +16,11 @@ Owner: KD (GitHub `phoenix-kd`). Workstream C only; follow the root `CLAUDE.md` 
 - Fan curve set in `/boot/firmware/config.txt` (fan from 40 °C); I2C enabled there too.
 - Display windows (`--show`, `*_live.py`) need VNC; SSH/VS Code for everything else. VS Code Remote-SSH on the Mac needs the macOS Local Network permission.
 
+## Vision node service
+
+- `systemctl --user enable --now vision-node` / `disable --now` / `restart` / `status`; log `/tmp/vision-node.log`. Args in `vision/node.env`.
+- While it runs it owns the RealSense, webcam and thermal: stop it before running `calibrate*.py`, `thermal_readout.py` or `vision_node.py --dry`.
+
 ## Auto-sync (git)
 
 `vision/autosync.sh` runs every minute (systemd user timer `vision-autosync.timer` on the Pi): commits anything changed under `vision/` as "vision: auto-sync …", pulls teammates' commits with rebase, pushes to `main`. It never stages files outside `vision/`. It skips while a rebase/merge is in progress or off `main`; on a conflict it aborts and logs.
@@ -38,7 +43,7 @@ Owner: KD (GitHub `phoenix-kd`). Workstream C only; follow the root `CLAUDE.md` 
 | C8 tools (`tools.py`) | runs on hardware at 5 Hz (dry run). Ignores blobs off the mat (MAT_MARGIN_MM 40). Heights and parallax use a 3D mat plane fitted from depth at start-up (camera is tilted ~40°; one mat distance gave 38 mm for flat pliers, now ~3 mm). Sat 18:15 test: needle-nose pliers with red/black handles and no green tape are reported as `screwdriver` (one handle only) at (300, 236) mm; tape them green to be `tool3`. HSV ranges still untuned |
 | C9 accuracy | open |
 | C10 hands (`hands.py`) | written Sat 18:30, run through `vision_node.py`: depth person-edge rule (raised > 40 mm, connected past the 0→1 edge; robot arm on the far side never counts) + MediaPipe Hands 1.3.0 on the overhead colour; side cam + thermal only once the hand-over spot is set. Empty mat: no false hand in 86 s at 10 Hz. **Not yet tested with a real hand** |
-| C11 fail-safe | tested Sat 20:21 by unplugging, node running at 29 Hz: table webcam -> last message 0.45 s after the USB disconnect, exit 'side camera stopped'; RealSense -> last message 6 ms before the disconnect, the driver then hangs ~17 s, so `vision_node.py` has a 1.5 s no-frame watchdog (exit code 2, 1.7 s after); thermal SDA wire pulled -> exit 'thermal camera stopped' (stale limit now 1.0 s = 2 missed frames); webcam missing at start-up -> node refuses to start. Nothing restarts the node yet (run it under systemd with Restart=always before the demo) |
+| C11 fail-safe | tested Sat 20:21 by unplugging, node running at 29 Hz: table webcam -> last message 0.45 s after the USB disconnect, exit 'side camera stopped'; RealSense -> last message 6 ms before the disconnect, the driver then hangs ~17 s, so `vision_node.py` has a 1.5 s no-frame watchdog (exit code 2, 1.7 s after); thermal SDA wire pulled -> exit 'thermal camera stopped' (stale limit now 1.0 s = 2 missed frames); webcam missing at start-up -> node refuses to start. Restart: systemd user service `vision-node` (`systemd/vision-node.service`, args in `node.env`), Restart=always after 2 s; killing the node -> publishing again ~7 s later (tested Sat 20:23). Output in /tmp/vision-node.log. Currently installed but DISABLED and stopped (dry mode logs 60 lines/s into RAM); go live with `VISION_ARGS=--host 192.168.10.27` in node.env, then `systemctl --user enable --now vision-node`. Stop it before calibrate*.py or dry tests (one process owns the cameras) |
 
 ## Open items
 
