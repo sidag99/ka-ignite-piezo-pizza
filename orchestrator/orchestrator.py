@@ -15,9 +15,11 @@ fetch <tool>:
     home holding it. If gripper/state stops during the hand-over, it says so and goes home holding the tool.
 tidy: every tool the camera sees outside the drop spot: arm/cmd pick_at, then place_in_holder (= put it at
     the drop spot, common/drop_spot.json), then home. A tool whose pick fails twice: "please put it back".
+dance: arm/cmd dance (the arm plays its short dance, ~10-15 s, A15), then home. A hand in the work zone or
+    STOP stops it like any move.
 home: ends the current job, then arm/cmd home once the arm is free.
 stop (voice): ends the current job; the arm finishes its current step. The real stop is the stop box.
-dance, resume: not built yet; it says so.
+resume: says to press RESUME on the stop box.
 
 A step that fails (arm/status result fail, or no answer in time) ends the job: it says what failed, waits
 for safety to allow moves, and sends the arm home.
@@ -41,6 +43,7 @@ SEEN_MAX_AGE_S = 1.0     # vision/tools older than this: we can't see the tool
 SAFETY_MAX_AGE_S = 0.3   # same as the arm (rule A)
 START_TIMEOUT_S = 3.0    # the arm must take a command within this
 STEP_TIMEOUT_S = 30.0    # and finish it within this
+DANCE_TIMEOUT_S = 90.0   # the dance is one long arm step (up to upright, ~12 small moves, back to rest)
 REMIND_S = 20.0          # "please take the cutter" every 20 s
 GIVE_UP_S = 60.0         # nobody took it: put it down (drop spot) or go home holding it
 GRIPPER_MAX_AGE_S = 1.0  # gripper/state older than this: the gripper isn't there
@@ -69,6 +72,7 @@ class Orchestrator:
         self.start_timeout, self.step_timeout, self.remind_s = start_timeout, step_timeout, remind_s
         self.give_up_s, self.drop_spot, self.require_gripper = give_up_s, drop_spot, require_gripper
         self.gripper_at: float | None = None
+        self.holding: str | None = None   # the tool the arm picked and still holds (A15: no dance with a tool)
         self.tools: list[dict] = []
         self.tools_at: float | None = None
         self.arm: dict = {}
@@ -129,8 +133,17 @@ class Orchestrator:
                 self.say("I don't know where to put the tools yet.")
             else:
                 self.start("tidy", self.tidy())
-        elif intent in ("dance", "resume"):
-            self.say({"dance": "Dancing isn't ready yet.", "resume": "Press RESUME on the stop box."}[intent])
+        elif intent == "dance":
+            if self.busy():
+                self.say(f"Busy with the {self.job_name}. Press HOME to cancel it.")
+            elif not self.safety_ok():
+                self.say("The stop is on. Press RESUME first.")
+            elif self.holding:
+                self.say("Put the tool back first.")
+            else:
+                self.start("dance", self.dance())
+        elif intent == "resume":
+            self.say("Press RESUME on the stop box.")
 
     # ---- jobs ----
     def busy(self) -> bool:
@@ -166,18 +179,27 @@ class Orchestrator:
             raise StepFailed(f"I can't see the {name}.")
         await self.arm_step({"action": "pick_at", "tool": tool, **spot, "speed": "normal"},
                             f"I couldn't pick up the {name}.")
+        self.holding = tool
         await self.arm_step({"action": "go_handover", "tool": tool, "speed": "slow"},
                             f"I couldn't bring you the {name}.")
         self.publish("gripper/cmd", {"action": "release_on_tug"})
         self.say(f"Here's the {name}. Take it when you're ready.")
         if await self.wait_taken(name):
+            self.holding = None
             self.say("Here you go.")
         elif self.drop_spot is not None:
             self.say(f"Nobody took the {name}. I'll put it down.")
             await self.arm_step({"action": "place_in_holder", "tool": tool, "speed": "normal"},
                                 f"I couldn't put the {name} down.")
+            self.holding = None
         else:
             self.say(f"Nobody took the {name}. I'll keep hold of it.")
+        await self.go_home()
+
+    async def dance(self) -> None:
+        self.say("Let's dance!")
+        await self.arm_step({"action": "dance", "speed": "normal"}, "I can't dance right now.",
+                            timeout=max(self.step_timeout, DANCE_TIMEOUT_S))
         await self.go_home()
 
     async def wait_taken(self, name: str) -> bool:
@@ -215,6 +237,7 @@ class Orchestrator:
                 try:
                     await self.arm_step({"action": "pick_at", "tool": tool, **spot, "speed": "normal"}, "")
                     picked = True
+                    self.holding = tool
                     break
                 except StepFailed:
                     pass
@@ -225,6 +248,7 @@ class Orchestrator:
                 continue
             await self.arm_step({"action": "place_in_holder", "tool": tool, "speed": "normal"},
                                 f"I couldn't put the {name} away.")
+            self.holding = None
             given_up.add(tool)   # never pick the same tool twice in one tidy, even if the camera still sees it
             moved += 1
         self.say("All tidy." if moved else "Nothing to tidy.")
@@ -236,7 +260,7 @@ class Orchestrator:
         await self.arm_step({"action": "home", "speed": "normal"}, "I couldn't go home.")
 
     # ---- steps ----
-    async def arm_step(self, cmd: dict, fail_text: str) -> None:
+    async def arm_step(self, cmd: dict, fail_text: str, timeout: float | None = None) -> None:
         """Send one arm/cmd and wait for its result. Raises StepFailed on fail or timeout."""
         action = cmd["action"]
         await self.wait_for(self.arm_free, None)
@@ -251,7 +275,7 @@ class Orchestrator:
         if not await self.wait_for(started, self.start_timeout):
             raise StepFailed(fail_text)
         if not await self.wait_for(lambda: self._ended_since(sent) and self.arm.get("action") == action,
-                                   self.step_timeout):
+                                   timeout or self.step_timeout):
             raise StepFailed(fail_text)
         if self.arm.get("result") != "ok":
             raise StepFailed(fail_text)

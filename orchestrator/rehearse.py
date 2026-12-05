@@ -13,7 +13,7 @@ Voice is always played by this script (it sends voice/intent).
     uvx --with paho-mqtt python orchestrator/rehearse.py --only fetch hand
 
 Checks: hand (a hand in the work zone stops the arm), vision_lost (silent vision stops it), not_seen,
-fetch (pick -> hand-over -> tug -> home), tidy (if common/drop_spot.json is set), stop_box (--manual).
+fetch (pick -> hand-over -> tug -> home), tidy (if common/drop_spot.json is set), dance, stop_box (--manual).
 The supervisor must run WITH vision for hand / vision_lost (they fail with --no-vision, as they should
 for the demo). Faked vision positions are made up: with --real-arm keep the arm area clear.
 """
@@ -28,7 +28,7 @@ import time
 import paho.mqtt.client as mqtt
 
 FAKE_CUTTER = {"id": "cutter", "x_mm": 140.0, "y_mm": 80.0, "z_mm": 8.0, "yaw_deg": 30.0, "conf": 0.95}
-ARM_ACTIONS = ("home", "go_handover", "pick_at", "place_in_holder")
+ARM_ACTIONS = ("home", "go_handover", "pick_at", "place_in_holder", "dance")
 
 
 class Rig:
@@ -241,6 +241,16 @@ def check_tidy(rig):
     return bool(done and done.get("text") == "All tidy." and home), f"arm/cmd {cmds}; said {rig.say_since(t0)}"
 
 
+def check_dance(rig):
+    t0 = time.monotonic()
+    rig.intent("dance")
+    done = rig.wait("arm/status", t0, lambda p: p.get("action") == "dance" and p.get("result"), timeout=40)
+    if not done:
+        return False, f"dance never finished; said {rig.say_since(t0)}"
+    home = rig.wait("arm/status", t0, lambda p: p.get("action") == "home" and p.get("result") == "ok", timeout=40)
+    return done.get("result") == "ok" and home is not None, f"dance {done.get('result')}, {'home' if home else 'NOT home'}; said {rig.say_since(t0)}"
+
+
 def check_stop_box(rig):
     if not rig.args.manual:
         return None, "skipped (--manual to press the buttons)"
@@ -260,7 +270,7 @@ def check_stop_box(rig):
 
 
 CHECKS = {"stop_box": check_stop_box, "hand": check_hand, "vision_lost": check_vision_lost,
-          "not_seen": check_not_seen, "fetch": check_fetch, "tidy": check_tidy}
+          "not_seen": check_not_seen, "fetch": check_fetch, "tidy": check_tidy, "dance": check_dance}
 
 
 def preflight(rig):

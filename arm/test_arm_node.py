@@ -5,7 +5,7 @@ import time
 
 import pytest
 
-from arm_node import SLOW_FACTOR, NORMAL_SPEED, ArmNode, FakeMover, SafetyGate
+from arm_node import DANCE_BASE_TURN, DANCE_CLIMB_SPEED, DANCE_KEYS, DANCE_SPEED, HOME_DOWN_FACTOR, SLOW_FACTOR, NORMAL_SPEED, ArmNode, FakeMover, SafetyGate
 
 POSES = {"rest": [0.1] * 8, "handover": [0.2] * 8, "above_screwdriver": [0.3] * 8, "in_screwdriver": [0.4] * 8}
 
@@ -82,8 +82,47 @@ def test_home_moves_to_rest():
         await run_cmd(node, {"action": "home"})
         assert node.result == "ok"
         kind, goals, speed = mover.log[0]
-        assert kind == "move" and sorted(goals) == [1, 2, 3, 4, 5, 6, 7] and speed == NORMAL_SPEED
+        # no upright taught here: straight to rest, a bit slower
+        assert kind == "move" and sorted(goals) == [1, 2, 3, 4, 5, 6, 7] and speed == int(NORMAL_SPEED * HOME_DOWN_FACTOR)
         assert goals[1] == POSES["rest"][0]
+    asyncio.run(go())
+
+
+def test_home_goes_up_first_then_slowly_down():
+    async def go():
+        node, mover, _ = make(move_time_s=0.05)   # both moves inside one fresh safety message
+        node.poses["upright"] = [0.5] * 8
+        safety(node, "RUN")
+        await run_cmd(node, {"action": "home"})
+        moves = [(e[1][1], e[2]) for e in mover.log if e[0] == "move"]
+        assert node.result == "ok"
+        assert moves == [(0.5, NORMAL_SPEED), (POSES["rest"][0], int(NORMAL_SPEED * HOME_DOWN_FACTOR))]
+    asyncio.run(go())
+
+
+def test_home_skips_upright_when_already_home():
+    async def go():
+        node, mover, _ = make()
+        node.poses["upright"] = [0.5] * 8
+        mover.angles = list(POSES["rest"])
+        safety(node, "RUN")
+        await run_cmd(node, {"action": "home"})
+        moves = [e[1][1] for e in mover.log if e[0] == "move"]
+        assert node.result == "ok" and moves == [POSES["rest"][0]]
+    asyncio.run(go())
+
+
+def test_stop_on_the_way_up_holds_and_fails():
+    async def go():
+        node, mover, _ = make(move_time_s=0.3)
+        node.poses["upright"] = [0.5] * 8
+        safety(node, "RUN")
+        node.on_message("arm/cmd", b'{"action": "home"}')
+        await asyncio.sleep(0.1)
+        safety(node, "STOP")
+        await node._task
+        assert ("hold",) in mover.log and node.result == "fail"
+        assert [e[1][1] for e in mover.log if e[0] == "move"] == [0.5]   # never started down
     asyncio.run(go())
 
 
@@ -147,7 +186,7 @@ def test_run_to_slow_mid_move_slows_down():
     async def go():
         node, mover, _ = make(move_time_s=0.25)
         safety(node, "RUN")
-        node.on_message("arm/cmd", b'{"action": "home"}')
+        node.on_message("arm/cmd", b'{"action": "go_handover"}')   # (home is slow anyway)
         await asyncio.sleep(0.1)
         safety(node, "SLOW")
         await node._task
@@ -181,4 +220,130 @@ def test_goto_only_when_allowed():
         safety(node, "RUN")
         await run_cmd(node, {"action": "goto", "pose": "handover"})
         assert node.result == "ok" and mover.log[0][1][1] == POSES["handover"][0]
+    asyncio.run(go())
+
+
+# ---- dance (A15) ----
+UPRIGHT = [0.0, 0.0, -1.4, 0.0, 0.0, 0.0, 0.0, 1.0]
+
+
+async def keep(node, stop, state="RUN"):
+    while not stop.is_set():
+        safety(node, state)
+        await asyncio.sleep(0.02)
+
+
+def dancer(move_time_s=0.01):
+    node, mover, pub = make(move_time_s=move_time_s)
+    node.poses["upright"] = list(UPRIGHT)
+    node.dance_tempo = 0.02
+    mover.angles = list(POSES["rest"])            # the dance starts only from home
+    return node, mover, pub
+
+
+async def dance(node, state="RUN"):
+    stop = asyncio.Event()
+    keeper = asyncio.ensure_future(keep(node, stop, state))
+    await run_cmd(node, {"action": "dance"})
+    stop.set(); await keeper
+
+
+def streams(mover):
+    return [(e[1], e[2]) for e in mover.log if e[0] == "stream"]
+
+
+def test_dance_streams_every_keyframe_with_many_joints():
+    async def go():
+        node, mover, _ = dancer()
+        mover.angles[7] = 0.7                     # jaws as they were before the dance
+        await dance(node)
+        assert node.result == "ok", node.reason
+        st = streams(mover)
+        assert len(st) == len(DANCE_KEYS)
+        first_beat, first_off, _ = DANCE_KEYS[0]
+        goals, speed = st[0]
+        assert speed == DANCE_SPEED
+        base = list(UPRIGHT); base[0] = DANCE_BASE_TURN
+        assert all(abs(goals[m] - (base[m - 1] + first_off.get(m, 0.0))) < 1e-9 for m in range(1, 8))
+        assert all(sum(1 for v in off.values() if v) >= 3 for _, off, _ in DANCE_KEYS)   # never one joint alone
+        assert any(8 in g for g, _ in st)        # claps stream the jaws too
+        moves = [e for e in mover.log if e[0] == "move"]
+        assert moves[0][2] == DANCE_CLIMB_SPEED and moves[0][1][1] == DANCE_BASE_TURN    # climb, facing forward
+        assert {8: 0.7} in [e[1] for e in moves]                                         # jaws restored
+        assert moves[-1][1] == {i + 1: POSES["rest"][i] for i in range(7)}               # ends home
+    asyncio.run(go())
+
+
+def test_dance_needs_upright():
+    async def go():
+        node, mover, _ = make()
+        safety(node, "RUN")
+        await run_cmd(node, {"action": "dance"})
+        assert node.result == "fail" and "upright" in node.reason and mover.log == []
+    asyncio.run(go())
+
+
+def test_dance_leaves_out_a_keyframe_that_collides():
+    async def go():
+        node, mover, _ = dancer()
+        bad = DANCE_KEYS[-1][1]                   # the pose
+        base = list(UPRIGHT); base[0] = DANCE_BASE_TURN
+        bad_target = [a + bad.get(m + 1, 0.0) for m, a in enumerate(base)]
+        mover.segment_problem = lambda a, b: "collides at the target" if b == bad_target else None
+        await dance(node)
+        assert node.result == "ok"
+        assert len(streams(mover)) == len(DANCE_KEYS) - 1
+    asyncio.run(go())
+
+
+def test_stop_mid_dance_holds_and_fails():
+    async def go():
+        node, mover, _ = dancer()
+        node.dance_tempo = 1.0                    # real beats, so we can stop it halfway
+        stop = asyncio.Event()
+        keeper = asyncio.ensure_future(keep(node, stop))
+        node.on_message("arm/cmd", b'{"action": "dance"}')
+        while len(streams(mover)) < 2:
+            await asyncio.sleep(0.02)
+        stop.set(); await keeper
+        safety(node, "STOP")
+        n = len(streams(mover))
+        t0 = time.monotonic()
+        await node._task
+        assert time.monotonic() - t0 < 0.3
+        assert ("hold",) in mover.log and node.result == "fail"
+        assert len(streams(mover)) == n           # nothing more after the stop
+    asyncio.run(go())
+
+
+def test_dance_under_slow_streams_at_30_percent():
+    async def go():
+        node, mover, _ = dancer()
+        await dance(node, "SLOW")
+        assert node.result == "ok"
+        assert {sp for _, sp in streams(mover)} == {int(DANCE_SPEED * SLOW_FACTOR)}
+    asyncio.run(go())
+
+
+# ---- arm/joints (status screen) ----
+def test_joints_published_when_the_mover_has_points():
+    async def go():
+        node, mover, pub = make()
+        mover.points = lambda: [[0.0, 0.0, 0.0], [0.0, 0.0, 0.05]]
+        node.publish_joints()
+        mover.points = lambda: (_ for _ in ()).throw(RuntimeError("station down"))
+        node.publish_joints()                     # an error skips it, never raises
+        mover.points = lambda: None
+        node.publish_joints()
+        joints = [p for t, p in pub if t == "arm/joints"]
+        assert len(joints) == 1 and joints[0]["points"][1] == [0.0, 0.0, 0.05]
+    asyncio.run(go())
+
+
+def test_dance_only_from_home():
+    async def go():
+        node, mover, _ = dancer()
+        mover.angles = list(POSES["handover"])
+        await dance(node)
+        assert node.result == "fail" and "home" in node.reason and mover.log == []
     asyncio.run(go())

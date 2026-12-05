@@ -56,7 +56,11 @@
   #command.fresh { background: var(--text); color: var(--bg); }
   #heardAge { font-size: 1.8vh; color: var(--muted); margin-top: .4vh; }
 
-  #matPanel { display: flex; flex-direction: column; min-height: 0; }
+  #views { display: grid; grid-template-columns: 1fr 1fr; gap: 1.2vw; min-height: 0; }
+  #matPanel, #armPanel { display: flex; flex-direction: column; min-height: 0; }
+  #armWrap { flex: 1; min-height: 0; }
+  #arm3d { width: 100%; height: 100%; }
+  #arm3d.stale { opacity: .35; }
   #matWrap { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; }
   #mat { width: 100%; height: 100%; }
   #mat.stale { opacity: .35; }
@@ -91,10 +95,16 @@
       </div>
       <div id="heardAge">&nbsp;</div>
     </section>
-    <section class="panel" id="matPanel">
-      <div class="label">Tools on the mat</div>
-      <div id="matWrap"><svg id="mat" preserveAspectRatio="xMidYMid meet"></svg></div>
-    </section>
+    <div id="views">
+      <section class="panel" id="matPanel">
+        <div class="label">Tools on the mat</div>
+        <div id="matWrap"><svg id="mat" preserveAspectRatio="xMidYMid meet"></svg></div>
+      </section>
+      <section class="panel" id="armPanel">
+        <div class="label">The arm, live</div>
+        <div id="armWrap"><svg id="arm3d" preserveAspectRatio="xMidYMid meet"></svg></div>
+      </section>
+    </div>
   </div>
 
   <div id="bottom">
@@ -121,14 +131,15 @@ const BROKER = params.get("broker") || location.hostname || "localhost";
 const PORT = params.get("port") || "9001";
 const [MAT_W, MAT_H] = (params.get("mat") || "600x400").split("x").map(Number);
 const TOPICS = ["safety/state", "safety/estop", "vision/hand", "vision/tools",
-                "voice/intent", "arm/status", "arm/cmd", "gripper/state", "ui/say"];
+                "voice/intent", "arm/status", "arm/cmd", "arm/joints", "gripper/state", "ui/say"];
 const STALE_MS = { "safety/state": 1000, "vision/hand": 1000, "vision/tools": 2000,
-                   "arm/status": 2000, "gripper/state": 1000 };
+                   "arm/status": 2000, "arm/joints": 1000, "gripper/state": 1000 };
 const TOOL_NAMES = { screwdriver: "screwdriver", cutter: "cutter", tool3: "pliers" };
 const REASONS = { hand_in_work_zone: "Hand in the work zone", estop: "Stop button pressed",
                   heartbeat_lost: "Lost contact" };
 const ACTIONS = { home: "Going home", pick_from_holder: "Taking a tool from its holder",
-                  go_handover: "Handing over", pick_at: "Picking up a tool", place_in_holder: "Putting a tool back" };
+                  go_handover: "Handing over", pick_at: "Picking up a tool", place_in_holder: "Putting a tool away",
+                  dance: "Dancing" };
 
 // ---- tiny MQTT 3.1.1 subscriber over WebSocket -------------------------------
 function mqttSubscribe(url, topics, onMessage, onState) {
@@ -263,7 +274,50 @@ function drawMat() {
          + `${TOOL_NAMES[tool.id] || tool.id}</text>`;
   }
   if (!t) out += `<text x="${MAT_W / 2}" y="${MAT_H / 2 + 12}" fill="#8b95a3" font-size="34" text-anchor="middle">no camera data</text>`;
-  else if (!tools.length) out += `<text x="${MAT_W / 2}" y="${MAT_H / 2 + 12}" fill="#8b95a3" font-size="34" text-anchor="middle">all tools in their holders</text>`;
+  else if (!tools.length) out += `<text x="${MAT_W / 2}" y="${MAT_H / 2 + 12}" fill="#8b95a3" font-size="34" text-anchor="middle">no tools on the mat</text>`;
+  svg.innerHTML = out;
+}
+
+// 3D arm from arm/joints (metres; arm frame: x forward, y left, z up). Display only.
+// A camera that sways slowly around the arm; floor grid, the ~20 cm reach, a shadow on the table.
+function drawArm() {
+  const svg = $("arm3d"), j = fresh("arm/joints");
+  const pts = j && Array.isArray(j.points) && j.points.length > 1 ? j.points : null;
+  svg.classList.toggle("stale", !pts);
+  const az = (35 + 25 * Math.sin(performance.now() / 8000)) * Math.PI / 180, el = 22 * Math.PI / 180;
+  const r = [-Math.sin(az), Math.cos(az), 0];
+  const up = [-Math.sin(el) * Math.cos(az), -Math.sin(el) * Math.sin(az), Math.cos(el)];
+  const P = p => [1000 * (p[0] * r[0] + p[1] * r[1]), -1000 * (p[0] * up[0] + p[1] * up[1] + p[2] * up[2])];
+  const line = (a, b, attrs) => { const [x1, y1] = P(a), [x2, y2] = P(b);
+    return `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" ${attrs}/>`; };
+  svg.setAttribute("viewBox", "-420 -600 840 760");
+  let out = "";
+  for (let k = -3; k <= 3; k++) {                       // floor grid, 10 cm squares
+    out += line([k / 10, -0.3, 0], [k / 10, 0.3, 0], 'stroke="#2a313b" stroke-width="2"');
+    out += line([-0.3, k / 10, 0], [0.3, k / 10, 0], 'stroke="#2a313b" stroke-width="2"');
+  }
+  const ring = [];                                      // reach, gripper pointing down
+  for (let a = 0; a <= 64; a++) ring.push(P([0.2 * Math.cos(a * Math.PI / 32), 0.2 * Math.sin(a * Math.PI / 32), 0]));
+  out += `<polyline points="${ring.map(q => q.join(",")).join(" ")}" fill="none" stroke="#3a4350" stroke-width="3" stroke-dasharray="10 10"/>`;
+  out += line([0, 0, 0], [0.12, 0, 0], 'stroke="#555" stroke-width="3"');   // forward arrow
+  if (pts) {
+    for (let i = 1; i < pts.length; i++)                // shadow
+      out += line([pts[i - 1][0], pts[i - 1][1], 0], [pts[i][0], pts[i][1], 0], 'stroke="#000" stroke-opacity=".35" stroke-width="22" stroke-linecap="round"');
+    for (let i = 1; i < pts.length; i++) {              // links: gripper last segment in the accent colour
+      const grip = i === pts.length - 1;
+      out += line(pts[i - 1], pts[i], `stroke="${grip ? "#e8a317" : "#c9d1db"}" stroke-width="${grip ? 16 : 24}" stroke-linecap="round"`);
+    }
+    for (const p of pts.slice(0, -1)) {                 // joints
+      const [x, y] = P(p);
+      out += `<circle cx="${x}" cy="${y}" r="13" fill="#101317" stroke="#c9d1db" stroke-width="5"/>`;
+    }
+    const [tx, ty] = P(pts[pts.length - 1]), tip = pts[pts.length - 1];
+    out += `<circle cx="${tx}" cy="${ty}" r="11" fill="#e8a317"/>`
+         + `<text x="0" y="140" fill="#8b95a3" font-size="34" text-anchor="middle">tip ${Math.round(tip[2] * 100)} cm up, `
+         + `${Math.round(Math.hypot(tip[0], tip[1]) * 100)} cm out</text>`;
+  } else {
+    out += `<text x="0" y="-250" fill="#8b95a3" font-size="38" text-anchor="middle">no arm data</text>`;
+  }
   svg.innerHTML = out;
 }
 
@@ -274,6 +328,7 @@ function setConn(on) {
 
 mqttSubscribe(`ws://${BROKER}:${PORT}`, TOPICS, onMessage, setConn);
 setInterval(() => { render(); drawMat(); }, 250);   // ages and staleness tick even with no messages
+setInterval(drawArm, 50);   // the 3D arm sways smoothly; 20 fps keeps the Pi free for vision
 drawMat();
 </script>
 </body>

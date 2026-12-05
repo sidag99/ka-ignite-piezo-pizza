@@ -219,13 +219,11 @@ def test_not_ready_intents_and_unknown_tool():
     async def go():
         w = World()
         w.safe()
-        for intent in ("tidy", "dance"):
-            w.msg("voice/intent", intent=intent, tool=None)
+        w.msg("voice/intent", intent="tidy", tool=None)
         w.msg("voice/intent", intent="fetch", tool="hammer")
         await asyncio.sleep(0.05)
         assert w.arm_cmds() == []
-        assert w.said() == ["I don't know where to put the tools yet.", "Dancing isn't ready yet.",
-                            "Sorry, which tool?"]
+        assert w.said() == ["I don't know where to put the tools yet.", "Sorry, which tool?"]
     run(go())
 
 
@@ -351,4 +349,59 @@ def test_no_tidy_while_stopped():
         await asyncio.sleep(0.05)
         assert w.arm_cmds() == []
         assert "The stop is on. Press RESUME first." in w.said()
+    run(go())
+
+
+# ---- dance ----
+
+def test_dance_then_home():
+    async def go():
+        w = World()
+        w.safe()
+        w.msg("voice/intent", intent="dance", tool=None)
+        await w.settle(0.4)
+        assert w.arm_cmds() == ["dance", "home"]
+        assert "Let's dance!" in w.said()
+        assert not w.orch.busy()
+    run(go())
+
+
+def test_dance_fails_says_so_and_goes_home():
+    async def go():
+        w = World(fail_on={"dance"})
+        w.safe()
+        w.msg("voice/intent", intent="dance", tool=None)
+        await w.settle(0.4)
+        assert w.arm_cmds() == ["dance", "home"]
+        assert "I can't dance right now." in w.said()
+    run(go())
+
+
+def test_no_dance_while_stopped_or_busy():
+    async def go():
+        w = World()
+        w.safe("STOP")
+        w.msg("voice/intent", intent="dance", tool=None)
+        await asyncio.sleep(0.05)
+        assert w.arm_cmds() == [] and "The stop is on. Press RESUME first." in w.said()
+        w.safe(); w.see(CUTTER)
+        w.msg("voice/intent", intent="fetch", tool="cutter")
+        await w.settle(0.02)
+        w.msg("voice/intent", intent="dance", tool=None)
+        await w.settle(0.05)
+        assert "dance" not in w.arm_cmds()
+        assert any(t.startswith("Busy with the fetch cutter") for t in w.said())
+    run(go())
+
+
+def test_no_dance_while_holding_a_tool():
+    async def go():
+        w = World(gripper=False, require_gripper=False, give_up_s=0.2)
+        w.safe(); w.see(CUTTER)
+        w.msg("voice/intent", intent="fetch", tool="cutter")
+        await w.settle(0.7)                       # nobody took it: home, still holding it
+        assert "Nobody took the cutter. I'll keep hold of it." in w.said()
+        w.msg("voice/intent", intent="dance", tool=None)
+        await w.settle(0.05)
+        assert "dance" not in w.arm_cmds() and "Put the tool back first." in w.said()
     run(go())

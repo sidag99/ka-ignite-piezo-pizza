@@ -1,7 +1,8 @@
 {
   "_note": "E7: where the arm holds tools out (mat frame, mm). A hand within radius_mm of x/y is zone 'handover' for C's vision/hand. See common/topics.md, Bench positions.",
-  "x_mm": null,
-  "y_mm": null,
-  "z_mm": null,
-  "radius_mm": 100
+  "x_mm": 88.0,
+  "y_mm": 226.0,
+  "z_mm": 55.0,
+  "radius_mm": 100,
+  "_measured": "Sat 5 Dec 19:16, by hand: middle of the jaw tips at the taught 'handover' pose; x/y from marker 0 centre, z above the mat."
 }

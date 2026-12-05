@@ -12,7 +12,7 @@ Tasks: E8 (fetch), E11 (tidy) in the build plan. Code against `common/topics.md`
 | `tidy` | Every tool the camera sees outside the drop spot: `pick_at` → `place_in_holder` (= put it at the drop spot) → next tool → `home`. Two failed picks: "please put it back". Off until `common/drop_spot.json` is filled; the arm needs `place_in_holder` at the drop spot (A12). |
 | `home` | Works: ends the current job, then `home` once the arm is free and safety allows. |
 | `stop` (voice) | Ends the current job only. The arm finishes its current step: the real stop is the stop box. |
-| `dance` | Not built: says "isn't ready yet". |
+| `dance` | Says "Let's dance!", sends `arm/cmd` `dance`, then `home`. Needs the arm's `dance` (A15); until then the arm answers `fail` and it says "I can't dance right now." and goes home. |
 
 ## Fetch, step by step
 
@@ -30,7 +30,7 @@ Rules:
 ```bash
 uvx --with paho-mqtt python orchestrator/orchestrator.py
 uvx --with paho-mqtt python orchestrator/orchestrator.py --no-gripper     # bench, before B's node runs
-uvx --with paho-mqtt pytest orchestrator/                                 # 23 tests, fake arm/gripper/camera
+uvx --with paho-mqtt pytest orchestrator/                                 # 26 tests, fake arm/gripper/camera
 ```
 
 ## Rehearsal (`rehearse.py`): the demo end to end
