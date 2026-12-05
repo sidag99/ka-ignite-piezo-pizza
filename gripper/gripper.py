@@ -2,7 +2,9 @@
 Piezo Pizza - gripper code (role B, tasks B6-B8).
 
   B6  read the gripper servo (position + load) and publish gripper/state 20x/s
-  B7  close_gentle: close slowly until the load hits the tool's limit, then hold
+  B7  close_gentle: close slowly until the load hits the tool's limit, then hold.
+      Delicate tools ("stop_on_contact" in limits.json): close extra slowly and stop
+      the moment the piezo pad feels contact, so soft things aren't squashed.
   B8  release_on_tug: when armed, open the jaws if the load jumps for 0.15 s
       OR the piezo pad reports a press (gripper/piezo from the piezo Pico)
 
@@ -15,12 +17,15 @@ Keyboard (type a letter + Enter):
   t <name> = pick tool (e.g. "t cutter")           s = show state      q = quit
   sim only:  p = simulate a person pulling the tool   m = simulate the arm moving
              k = simulate a piezo press (as if gripper/piezo said press=true)
+  --sim --soft   the fake object is soft: shows how much it gets squashed ("squash")
 
 Messages (if paho-mqtt is installed and a broker is reachable):
   publishes  gripper/state   {"pos_pct", "load_pct", "holding": bool, "tug": bool, "ts"}   (common/topics.md)
   listens    gripper/cmd     {"action": "open"|"close_gentle"|"release_on_tug", "limit_pct": number}
-  listens    gripper/piezo   {"level", "touch": bool, "press": bool, "ts"}   (piezo Pico, gripper/piezo/main.py)
-             -> only used while armed; a press opens the jaws. No piezo Pico = works exactly as before.
+  listens    gripper/piezo   {"level", "contact": bool, "touch": bool, "press": bool, "ts"}  (piezo Pico)
+             -> while closing a delicate tool: contact = stop right there and hold
+             -> while armed: press = let go
+             No piezo Pico = works as before (delicate tools then only use their low load limit).
 
 Credits: Station access copied from NormaCore's examples
 (norma-core/software/station/shared/station_py, examples/st3215-remote-teleop-py).
@@ -68,7 +73,9 @@ def load_limits(path):
 class FakeServo:
     """Pretend gripper. A tool sits between the jaws at `contact` (0..1)."""
 
-    def __init__(self, contact=0.6):
+    def __init__(self, contact=0.6, soft=False):
+        self.soft = soft                # soft object: jaws can sink into it
+        self.squash = 0.0               # deepest the jaws went into the object
         self.pos = 0.0
         self.goal = 0.0
         self.contact = contact          # where the jaws touch the tool
@@ -83,12 +90,17 @@ class FakeServo:
         # jaws move toward goal at a fixed speed, but stop at the tool
         step = 0.05
         target = self.goal
-        if self.tool_present and target > self.contact:
+        if self.tool_present and target > self.contact and not self.soft:
             target = self.contact
+        if self.soft and self.tool_present and self.pos > self.contact:
+            step = 0.02                                     # sinking into foam is slower
         self.pos += max(-step, min(step, target - self.pos))
 
         load = random.uniform(0, 1.5)                       # noise (%)
-        if self.tool_present and self.goal > self.contact and abs(self.pos - self.contact) < 1e-3:
+        if self.soft and self.tool_present and self.pos > self.contact:
+            self.squash = max(self.squash, self.pos - self.contact)
+            load += (self.pos - self.contact) * 80          # soft: load grows slowly as it squashes
+        elif self.tool_present and self.goal > self.contact and abs(self.pos - self.contact) < 1e-3:
             load += (self.goal - self.contact) * 250        # squeezing the tool (%)
         now = time.time()
         if now < self.pull_until and self.goal < self.contact:
@@ -101,6 +113,9 @@ class FakeServo:
 
     async def set_goal(self, pos):
         self.goal = max(0.0, min(1.0, pos))
+
+    def touching(self):
+        return self.tool_present and self.pos >= self.contact - 1e-3
 
     # sim helpers
     def pull(self):
@@ -231,23 +246,38 @@ class Gripper:
         self.load = 0
         self.holding = False
         self.hist = deque()         # (time, load)
+        self.pos_hist = deque()     # (time, pos) for the last second
         self.jump_since = None
         self.closing_slow_since = None
         self.limit_override = None
         self.tug = False
         self.armed_at = 0.0
         self.piezo_press_at = 0.0   # when (our clock) the piezo last said press=true
+        self.piezo_contact_at = 0.0 # ... contact=true (or touch/press)
+        self.piezo_seen_at = 0.0    # ... sent anything at all
+        self.closing_at = 0.0
 
     def piezo(self, d):
         """Called for every gripper/piezo message. Uses OUR receive time, not the Pico's ts
         (the two clocks can disagree)."""
+        now = time.time()
+        self.piezo_seen_at = now
+        if d.get("contact") or d.get("touch") or d.get("press"):
+            self.piezo_contact_at = now
         if d.get("press"):
-            self.piezo_press_at = time.time()
+            self.piezo_press_at = now
+
+    def tool_cfg(self, key, default=None):
+        """Per-tool setting from limits.json "tools", else the global one."""
+        return self.L["tools"].get(self.tool, {}).get(key, self.L.get(key, default))
 
     def tool_limit(self):
         if self.limit_override is not None:
             return self.limit_override
-        return self.L["tools"].get(self.tool, {}).get("limit_pct", self.L["default_limit_pct"])
+        return self.tool_cfg("limit_pct", self.L["default_limit_pct"])
+
+    def piezo_alive(self, now):
+        return self.L.get("piezo_enabled", True) and now - self.piezo_seen_at < 1.0
 
     # ---- commands ----
     async def open(self):
@@ -264,9 +294,14 @@ class Gripper:
         self.limit_override = limit_pct
         self.tug = False
         self.mode = "closing"
+        self.closing_at = time.time()
         self.goal = self.pos
         self.closing_slow_since = None
-        log.info("CLOSE_GENTLE tool=%s limit=%.0f%%", self.tool, self.tool_limit())
+        delicate = self.tool_cfg("stop_on_contact", False)
+        log.info("CLOSE_GENTLE tool=%s limit=%.0f%% %s", self.tool, self.tool_limit(),
+                 "(delicate: stops on piezo contact)" if delicate else "")
+        if delicate and not self.piezo_alive(time.time()):
+            log.warning("delicate tool but no piezo messages -> only the low load limit protects it")
 
     def release_on_tug(self):
         if not self.holding:
@@ -283,25 +318,37 @@ class Gripper:
         now = time.time()
         self.pos, self.load = self.servo.read()
         self.hist.append((now, self.load))
+        self.pos_hist.append((now, self.pos))
+        while self.pos_hist and now - self.pos_hist[0][0] > 1.0:
+            self.pos_hist.popleft()
         while self.hist and now - self.hist[0][0] > self.L["window_s"] + self.L["tug_time_s"] + 0.1:
             self.hist.popleft()
 
         if self.mode == "closing":
             limit = self.tool_limit()
             stalled = self.goal - self.pos > self.L["stall_gap"]
-            if self.load >= limit or (stalled and self.load >= limit * 0.5):
-                # hold right where we are (+ tiny squeeze) instead of pushing further
-                self.goal = min(1.0, self.pos + self.L["hold_squeeze"])
+            contact = (self.tool_cfg("stop_on_contact", False) and self.L.get("piezo_enabled", True)
+                       and self.piezo_contact_at > self.closing_at + self.L.get("contact_ignore_s", 0.15))
+            if contact or self.load >= limit or (stalled and self.load >= limit * 0.5):
+                # hold right where we are (+ tiny squeeze) instead of pushing further.
+                # goal runs ahead of pos while closing, so this also pulls back the overshoot.
+                at = self.pos
+                if contact:
+                    # the message took ~piezo_latency_s to arrive: go back to where the jaws first touched
+                    t_touch = self.piezo_contact_at - self.L.get("piezo_latency_s", 0.06)
+                    at = min([p for t, p in self.pos_hist if t >= t_touch] or [self.pos])
+                self.goal = min(1.0, at + self.tool_cfg("hold_squeeze", 0.02))
                 await self.servo.set_goal(self.goal)
                 self.mode = "holding"
                 self.holding = self.pos < self.L["closed_empty_pos"]
-                log.info("HOLDING pos=%.2f load=%.1f%% holding=%s", self.pos, self.load, self.holding)
+                log.info("HOLDING (%s) pos=%.2f load=%.1f%% holding=%s",
+                         "piezo contact" if contact else "load", self.pos, self.load, self.holding)
             elif self.goal >= 1.0:
                 self.mode = "holding"
                 self.holding = False
                 log.info("closed fully - nothing between the jaws")
             else:
-                self.goal = min(1.0, self.goal + self.L["close_step"])
+                self.goal = min(1.0, self.goal + self.tool_cfg("close_step", 0.02))
                 await self.servo.set_goal(self.goal)
 
         elif self.mode == "opening":
@@ -396,7 +443,7 @@ def keyboard_thread(loop, q):
 async def main_async(args):
     limits = load_limits(args.limits)
     if args.sim:
-        servo = FakeServo()
+        servo = FakeServo(soft=args.soft)
     else:
         servo = StationServo(args.station, args.servo_id or limits["servo_id"], args.bus,
                              limits["open_is_max"], args.norma_core)
@@ -418,6 +465,9 @@ async def main_async(args):
     print(__doc__.split("Messages")[0].split("Keyboard")[1])
 
     last_print = 0
+    was_touching = False
+    if args.sim and args.sim_piezo:
+        g.piezo({})
     while True:
         t0 = time.time()
         # keyboard
@@ -455,12 +505,21 @@ async def main_async(args):
                 await g.close_gentle(d.get("tool"), d.get("limit_pct"))
             elif c == "release_on_tug":
                 g.release_on_tug()
+        if args.sim and args.sim_piezo:
+            # fake piezo Pico: reports contact ~60 ms after the jaws touch (Wi-Fi delay)
+            t = servo.touching()
+            if t and not was_touching:
+                loop.call_later(0.06, g.piezo, {"contact": True})
+            was_touching = t
+            if int(time.time() * 2) != int((time.time() - 1 / RATE_HZ) * 2):
+                g.piezo({})                                  # "still alive" every 0.5 s
         await g.tick()
         st = g.state()
         if mq:
             mq.publish(TOPIC_STATE, json.dumps(st))
         if args.verbose or (time.time() - last_print > 1.0 and g.mode != "idle"):
-            print(f"  pos={st['pos_pct']:5.1f}% load={st['load_pct']:5.1f}% mode={g.mode:8s} holding={st['holding']} tug={st['tug']}")
+            extra = f" squash={servo.squash * 126.2:.1f}deg" if args.sim and args.soft else ""
+            print(f"  pos={st['pos_pct']:5.1f}% load={st['load_pct']:5.1f}% mode={g.mode:8s} holding={st['holding']} tug={st['tug']}{extra}")
             last_print = time.time()
         await asyncio.sleep(max(0, 1 / RATE_HZ - (time.time() - t0)))
 
@@ -469,6 +528,8 @@ def main():
     here = Path(__file__).parent
     p = argparse.ArgumentParser(description="Piezo Pizza gripper (B6-B8)")
     p.add_argument("--sim", action="store_true", help="fake servo, no arm needed")
+    p.add_argument("--soft", action="store_true", help="sim: soft object that can be squashed")
+    p.add_argument("--no-sim-piezo", dest="sim_piezo", action="store_false", help="sim: no fake piezo")
     p.add_argument("--limits", default=str(here / "limits.json"))
     p.add_argument("--station", default="localhost", help="Station host (default localhost)")
     p.add_argument("--servo-id", type=int, help="gripper servo ID (ask A); overrides limits.json")

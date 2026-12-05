@@ -13,6 +13,12 @@
     },
     "tool3": {
       "limit_pct": 25
+    },
+    "delicate": {
+      "limit_pct": 8,
+      "close_step": 0.008,
+      "hold_squeeze": 0.005,
+      "stop_on_contact": true
     }
   },
   "close_step": 0.02,
@@ -23,5 +29,7 @@
   "tug_time_s": 0.15,
   "tug_delta_pct": 15,
   "piezo_enabled": true,
-  "piezo_grace_s": 0.5
+  "piezo_grace_s": 0.5,
+  "contact_ignore_s": 0.15,
+  "piezo_latency_s": 0.06
 }
