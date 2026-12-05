@@ -16,7 +16,7 @@ Make the robot arm move from code. You teach it a few fixed positions and write 
 
 ## Progress (Sat 5 Dec)
 
-The arm is built, calibrated and moves from code on the Mac; A2–A4 are done. Details, joint ranges and scripts are in `arm/README.md`.
+The arm is built, calibrated and moves from code on the Mac. A2–A4 and A10 are done; `home` and `go_handover` run on the real arm from `arm/cmd`, under the real stop box and E's supervisor. Details, joint ranges and scripts are in `arm/README.md`.
 
 | Task | State |
 | --- | --- |
@@ -25,13 +25,19 @@ The arm is built, calibrated and moves from code on the Mac; A2–A4 are done. D
 | A3 | Done: Station app and IK API run on the Mac. |
 | A4 | Done: every joint moved ±10° from code (`arm/joint_test.py`). |
 | A5 | Waiting for E's switched power strip. |
+| A8 | `handover` taught by hand (`arm/teach_pose.py`), re-taught Sat 19:10 for the new layout: mat (88, 226, 55) mm, in `common/handover_spot.json`. No holder positions: there are no holders. |
+| A9 | `arm/arm_node.py`: `home` and `go_handover` work on the real arm (both lift to `upright` first). Fetching needs `pick_at` (A11), not written yet. |
+| A10 | Done on the real arm: STOP on the stop box froze `go_handover` within 0.05 s, torque on; a new command is refused while STOP is held. Also tested with `fake_bus.py` (`stop`, and killing it mid-move). 28 fake-arm tests pass. |
+| A15 | `dance` written (up to `upright`, wave, bow, sway, wrist spin, two claps, home), fake-arm tests pass. Not yet run on the real arm. |
+| A6, A7, A11–A14 | Not started. A7 and A11 matter most now that tools lie on the mat. |
 
 What we learned:
 
 - The IK API turned torque off on the whole arm before each move (it sends Station a mirroring stop, and Station answers by switching every motor off). The arm dropped onto the table once. Our copy of the IK API is patched so it no longer does this; tell NormaCore.
 - The gripper is servo 8. Open it with 0.95, not 1: at 1 it strains against its end stop.
 - Moves longer than 8 s report "timeout" but still finish.
-- Saved poses in `arm/poses.json`: `rest` (tucked, safe to switch off) and `upright`.
+- Saved poses in `arm/poses.json`: `rest` (tucked, safe to switch off), `upright` and `handover`.
+- Not yet tried on the real arm: gripper close inside the node, holding a tool, SLOW, the dance. Once a safety-signal gap over 300 ms was seen, which correctly held the arm.
 
 ## The arm's software: NormaCore Station
 
@@ -194,7 +200,7 @@ Things to know:
 
 **Done when:** the arm stops in both tests.
 
-- [ ] A10 done
+- [x] A10 done
 
 **At G1:** with B's gripper on, a key press makes the arm pick the screwdriver and hold it out, 5 times out of 5.
 
