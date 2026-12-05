@@ -88,13 +88,15 @@ class Thermal(threading.Thread):
 class SideCam(threading.Thread):
     """Table webcam. Its own thread grabs frames and runs MediaPipe on the newest one, so it works in parallel with
     the overhead camera. hands() returns the latest result; raises if that result is older than SIDE_MAX_AGE_S."""
-    def __init__(self, W, Hm, dev=SIDE_CAM, hz=19):
+    def __init__(self, W, Hm, dev=SIDE_CAM, hz=19, cap=None):
         super().__init__(daemon=True)
         self.H = np.array(json.load(open(os.path.join(HERE, "calib_side.json")))["H"])
         self.W, self.Hm = W, Hm
-        self.cap = cv2.VideoCapture(dev, cv2.CAP_V4L2)
-        self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640); self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
-        self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        if cap is None:                                     # cap: a stand-in with read() (remote.RemoteCap on the Mac)
+            cap = cv2.VideoCapture(dev, cv2.CAP_V4L2)
+            cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640); cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+            cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        self.cap = cap
         if not self.cap.isOpened():
             raise RuntimeError(f"side camera {dev} not found")
         self.lm = _landmarker()
@@ -134,7 +136,7 @@ class SideCam(threading.Thread):
 
 
 class HandFinder:
-    def __init__(self, cam, side=True, thermal=True, side_hz=19):
+    def __init__(self, cam, side=True, thermal=True, side_hz=19, side_cap=None, thermal_factory=None):
         self.cam = cam
         self.spot = load_common("handover_spot")
         self.base_xy = load_common("arm_base")
@@ -144,8 +146,8 @@ class HandFinder:
         self.side_view = None
         self._mp_job, self._mp_res, self._mp_last_t, self._mp_first = None, None, None, None
         threading.Thread(target=self._mp_loop, daemon=True).start()
-        self.side = SideCam(cam.W, cam.Hm, hz=side_hz) if side else None
-        self.thermal = Thermal() if (thermal and self.side) else None   # thermal is checked against webcam hands
+        self.side = SideCam(cam.W, cam.Hm, hz=side_hz, cap=side_cap) if side else None
+        self.thermal = (thermal_factory or Thermal)() if (thermal and self.side) else None   # checked against webcam hands
         # half-resolution grids for the depth rule
         self.s = 2
         h, w = cam.base.shape

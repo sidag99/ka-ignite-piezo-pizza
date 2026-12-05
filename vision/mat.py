@@ -6,8 +6,8 @@
 Mat frame (common/topics.md): origin = marker 0 centre, x -> marker 1, y -> marker 3, z up, mm.
 Fail-safe (C11): frames() raises when the camera stops; callers let it end the process so publishing stops.
 """
-import json, os
-import numpy as np, cv2, pyrealsense2 as rs
+import json, os, time
+import numpy as np, cv2
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FPS = 30          # 640x480 depth + colour at 30 fps works even on the USB 2 cable (tested Sat 20:30)
@@ -27,6 +27,7 @@ class Overhead:
         calib = json.load(open(calib_path))
         self.H = np.array(calib["H"], dtype=np.float64)
         self.W, self.Hm = calib["W_mm"], calib["H_mm"]
+        import pyrealsense2 as rs                           # only here: the Mac (RemoteOverhead) has no RealSense
         self.p = rs.pipeline(); cfg = rs.config()
         cfg.enable_stream(rs.stream.depth, 640, 480, rs.format.z16, FPS)
         cfg.enable_stream(rs.stream.color, 640, 480, rs.format.bgr8, FPS)
@@ -35,6 +36,10 @@ class Overhead:
         i = prof.get_stream(rs.stream.color).as_video_stream_profile().get_intrinsics()
         self.cx, self.cy, self.fx, self.fy = i.ppx, i.ppy, i.fx, i.fy
         self.align = rs.align(rs.stream.color)
+        self._init_geometry()
+
+    def _init_geometry(self):
+        """Needs self.H, W, Hm, cx, cy, fx, fy and a working frames(): records the empty-mat depth, fits the mat plane."""
         for _ in range(FPS): self.frames()
         self.base = np.median(np.stack([self.frames()[1] for _ in range(15)]), axis=0)   # start-up depth, mm (0 = none)
         self._fit_plane()
@@ -46,6 +51,7 @@ class Overhead:
 
     def frames(self):
         f = self.align.process(self.p.wait_for_frames(timeout_ms=1000))
+        self.frame_ts = time.time()
         return (np.asanyarray(f.get_color_frame().get_data()),
                 np.asanyarray(f.get_depth_frame().get_data()).astype(np.float32) * self.scale)
 
