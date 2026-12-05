@@ -20,7 +20,10 @@ Tasks: C1–C9 in the build plan. Code against `common/topics.md`; test alone wi
 | `calibrate_thermal.py` | C6 | Thermal (32x24) -> webcam pixels from a 45 s hand wave (`calib_thermal.json`). Refuses to save a run that covers too little of the picture |
 | `thermal_readout.py` | C6 | Live thermal max temperature and warm-blob position, for aiming the thermal camera |
 | `mat.py` | C7 | Overhead camera + mat geometry (calib.json, 3D mat plane fitted at start-up, pixel → mat mm) |
-| `tools.py` | C8 | Tool finder by colour tape (used by `vision_node.py`) |
+| `tools.py` | C8 | Tool finder: names + boxes from the Mac's detector (`vision/detections`, `--tools mac`), or tape colours (`--tools hsv`) |
+| `cam_server.py` | — | Pi camera server: sends all camera frames to the Mac (`cam/*`); systemd `cam-server` |
+| `remote.py` | — | Remote cameras for `vision_node.py --remote` on the Mac |
+| `mac/run_vision.sh` | — | Mac: starts the vision node + tool detector with auto-restart |
 | `hands.py` | C10 | Hand finder: overhead depth with the person-edge rule + MediaPipe Hands on the overhead colour; side camera + thermal at the hand-over spot once `common/handover_spot.json` is set |
 | `models/hand_landmarker.task` | C10 | MediaPipe hand model, not in git: `curl -L -o models/hand_landmarker.task https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task` |
 | `autosync.sh` | — | Git auto-sync every minute (see `CLAUDE.md`) |

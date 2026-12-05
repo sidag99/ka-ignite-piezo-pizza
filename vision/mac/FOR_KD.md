@@ -126,3 +126,23 @@ while `cam-server` runs. To watch the gripper camera, read `cam/gripper` on the 
   the jaws, 3–5 each) so `gripper/seen` can name what's held.
 - **A:** first slow real pick; check `JAW_ACROSS_DEG` in `arm/mat_frame.py` and the grip on the thin items
   (pencil, forceps): the arm node calls a close below 0.20 "nothing in the jaws".
+
+---
+
+## Done (KD, Sat 23:50)
+
+- **Task 1:** `tools.py` `--tools mac` (default) as described: newest `vision/detections`, arrival older than 1 s
+  -> `{"tools": []}`, mask inside each box (S > 60 or |grey - border median| > 35, CLOSE), largest contour, the
+  old geometry; box fallback when the outline is short. `--tools hsv` keeps the tape colours. Tested on a live
+  frame (Pi, dry run): all six ids right (conf 0.92–0.99); pencil yaw 89 and lip balm 2 as laid; the pliers and
+  the cutter lay open, so their yaw is rough (lay them closed). Stale/missing detections -> empty list (checked
+  with a fake detector). **The Mac's node picks it up after `git pull` and a restart** (`mac/run_vision.sh`).
+- **Task 2:** Pi: `cam-server` enabled at boot, `vision-node` disabled (Linger is on, so it starts without a
+  login). Not rebooted yet: Claude runs on the Pi; reboot once when convenient and check `systemctl --user
+  is-active cam-server`. Mac: `mac/run_vision.sh [start|stop|status]` starts the vision node (`--remote
+  --hand-hz 30 --tools mac --view /tmp/vision_view.jpg`) and the detector, each in a 2 s restart loop; `start`
+  first kills the old hand-typed loops. **Switch-over checks still open:** they need the supervisor without
+  `--no-vision` and someone at the bench (hand, Ethernet, camera unplugs).
+- **Task 3:** `gripper_view.py` now shows `cam/gripper` from the broker (Pi VNC or Mac with `--host localhost`)
+  and never opens the camera; `--direct` is the old way, only with cam-server stopped. Checked on VNC, 4–5 fps.
+- **Task 4:** `.venv-hands/` ignored; gripper camera note, table camera rate (15–20/s) and README fixed.

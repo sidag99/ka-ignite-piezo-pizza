@@ -30,7 +30,7 @@ Each frame goes as its own JPEG (depth as a 16-bit PNG) with its capture time:
 | Topic | From | Rate | Payload |
 |---|---|---|---|
 | `cam/overhead` | Pi `cam_server.py` | 30 Hz | `{"jpg", "depth_png", "w", "h", "ts"}`: RealSense colour (JPEG q80, base64) and depth aligned to colour, 320x240 uint16 mm PNG (base64; 0 = no reading), same capture. `ts` = capture time |
-| `cam/side` | Pi | 30 Hz | `{"jpg", "w", "h", "ts"}`: table webcam (its own MJPEG frame) |
+| `cam/side` | Pi | 15–20 Hz (the webcam's own MJPEG rate) | `{"jpg", "w", "h", "ts"}`: table webcam (its own MJPEG frame) |
 | `cam/thermal` | Pi | ~4 Hz | `{"c": [768 °C, 0.1 steps, row-major 24x32 as the sensor gives it], "ts"}`; corrupt frames are not sent |
 | `cam/gripper` | Pi | 5 Hz | unchanged |
 | `cam/info` | Pi | retained, on start + 1 Hz | `{"overhead": {"fx", "fy", "cx", "cy", "w", "h"}, "depth": {"w", "h"}, "ts"}`: colour intrinsics |
@@ -75,8 +75,9 @@ mkdir -p models && curl -L -o models/hand_landmarker.task https://storage.google
 
 `python viewer.py /tmp/vision_view.jpg` shows the live 2x2 picture. Keep it running with a loop
 (`while true; do ...; sleep 2; done`) so it comes back after a fail-safe exit, as systemd does on the Pi.
-`mac/detector_node.py` now gets `cam/overhead` at 30 Hz and runs on every frame it can; cap it at 5 Hz if it
-loads the Mac.
+`mac/detector_node.py` gets `cam/overhead` at 30 Hz and runs at 5 Hz (E, Sat 23:23).
+
+**Start both with `vision/mac/run_vision.sh`** (`stop`, `status`): it replaces the hand-typed restart loops.
 
 ## Switch-over (keep the demo safe)
 

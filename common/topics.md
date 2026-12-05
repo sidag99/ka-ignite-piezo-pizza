@@ -21,7 +21,7 @@ On the Mac, "Private Wi-Fi address" must be off for `Piezo`, or its address chan
 | `vision/tools` | C (Mac from the switch-over; Pi until then) | 5 Hz | `{"tools": [{"id", "x_mm", "y_mm", "z_mm", "yaw_deg", "conf"}], "ts"}`, only tools on the mat, not in holders |
 | `vision/hand` | C (Mac from the switch-over, `vision/mac/ALL_ON_MAC.md`; Pi until then) | 10 Hz minimum, 19–30 Hz | `{"present": bool, "zone": "work"/"handover"/null, "dist_mm": number/null, "source": "depth"/"thermal"/"both", "ts"}` |
 | `cam/overhead` | C (Pi) | 5 Hz; 30 Hz from the switch-over | `{"jpg": base64 JPEG, "w", "h", "ts"}`: the RealSense colour frame the tools code uses, `ts` = capture time. For the Mac's tool detector (`vision/mac/`). From the switch-over (`vision/mac/ALL_ON_MAC.md`) also `"depth_png"`: depth aligned to colour, 320x240 uint16 mm PNG, base64, 0 = no reading, same capture |
-| `cam/side` | C (Pi) | 30 Hz | `{"jpg", "w", "h", "ts"}`: the table webcam (its own MJPEG frame), for hand detection on the Mac |
+| `cam/side` | C (Pi) | 15–20 Hz (the webcam's own rate) | `{"jpg", "w", "h", "ts"}`: the table webcam (its own MJPEG frame), for hand detection on the Mac |
 | `cam/thermal` | C (Pi) | ~4 Hz | `{"c": [768 numbers, °C, 0.1 steps, 24 rows x 32 as the sensor gives them], "ts"}`; corrupt frames are not sent |
 | `cam/info` | C (Pi) | retained, on start + 1 Hz | `{"overhead": {"fx", "fy", "cx", "cy", "w", "h"}, "depth": {"w", "h"}, "ts"}`: RealSense colour intrinsics |
 | `cam/gripper` | C (Pi) | 5 Hz | `{"jpg", "w", "h", "ts"}` as `cam/overhead`, from the gripper (wrist) camera |
