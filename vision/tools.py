@@ -24,6 +24,7 @@ args = ap.parse_args()
 TOPIC, RATE_HZ, MIN_AREA_PX = "vision/tools", 5, 150
 FULL_CONF_AREA_PX = 800          # blob this big or bigger -> conf 1.0
 HOLDER_RADIUS_MM = 40            # a tool this close to its holder counts as "in the holder"
+MAT_MARGIN_MM = 40               # report only tools whose centre is inside the marker rectangle (+ this margin)
 
 # HSV ranges (OpenCV H 0-179). Tune with --show under the venue lighting.
 COLOURS = {
@@ -34,6 +35,7 @@ COLOURS = {
 
 calib = json.load(open(os.path.join(HERE, "calib.json")))
 H = np.array(calib["H"], dtype=np.float64)
+MAT_W, MAT_H = calib["W_mm"], calib["H_mm"]
 holders = {}
 try:
     hj = json.load(open(os.path.join(HERE, "..", "common", "holders.json")))
@@ -73,6 +75,13 @@ print(f"mat distance {z_mat:.0f} mm; {'dry run' if args.dry else f'broker {args.
 def to_mat(pts_px):
     return cv2.perspectiveTransform(np.float32(pts_px).reshape(-1, 1, 2), H).reshape(-1, 2)
 
+def on_mat(cnt):
+    """Contour centre (projected onto the mat plane) inside the marker rectangle + MAT_MARGIN_MM."""
+    m = cv2.moments(cnt)
+    if m["m00"] == 0: return False
+    x, y = to_mat([[m["m10"] / m["m00"], m["m01"] / m["m00"]]])[0]
+    return -MAT_MARGIN_MM <= x <= MAT_W + MAT_MARGIN_MM and -MAT_MARGIN_MM <= y <= MAT_H + MAT_MARGIN_MM
+
 kernel = np.ones((5, 5), np.uint8)
 period = 1.0 / RATE_HZ
 try:
@@ -87,6 +96,7 @@ try:
                 mask |= cv2.inRange(hsv, lo, hi)
             mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
             cnts, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+            cnts = [c for c in cnts if on_mat(c)]           # table clutter, the arm, people off the mat
             if not cnts:
                 continue
             c = max(cnts, key=cv2.contourArea)

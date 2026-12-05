@@ -16,6 +16,14 @@ Owner: KD (GitHub `phoenix-kd`). Workstream C only; follow the root `CLAUDE.md` 
 - Fan curve set in `/boot/firmware/config.txt` (fan from 40 °C); I2C enabled there too.
 - Display windows (`--show`, `*_live.py`) need VNC; SSH/VS Code for everything else. VS Code Remote-SSH on the Mac needs the macOS Local Network permission.
 
+## Auto-sync (git)
+
+`vision/autosync.sh` runs every minute (systemd user timer `vision-autosync.timer` on the Pi): commits anything changed under `vision/` as "vision: auto-sync …", pulls teammates' commits with rebase, pushes to `main`. It never stages files outside `vision/`. It skips while a rebase/merge is in progress or off `main`; on a conflict it aborts and logs.
+- Log: `journalctl --user -u vision-autosync -n 20`
+- Pause / resume: `systemctl --user stop vision-autosync.timer` / `systemctl --user start vision-autosync.timer`
+- So half-finished edits get pushed within a minute; pause it for risky changes.
+- `calib.json` is committed: it matches the camera's current position only.
+
 ## Task status
 
 | Task | Status |
@@ -26,8 +34,8 @@ Owner: KD (GitHub `phoenix-kd`). Workstream C only; follow the root `CLAUDE.md` 
 | C4 markers | printed from the exact-50 mm vector PDF (an earlier print shrank to 48 mm from printer scaling); confirm 50.0 mm and taped |
 | C5 overhead stand | open |
 | C6 thermal + table cam at hand-over spot | open |
-| C7 calibration (`calibrate.py`) | code done, not run yet (needs measured W/H) |
-| C8 tools (`tools.py`) | code done per contract, untested on hardware; HSV ranges need tuning |
+| C7 calibration (`calibrate.py`) | done Sat 18:00: `python calibrate.py 554 400` (tape: W 0→1 = 554 mm, H 0→3 = 400 mm). All 4 markers map within 0.6 mm. Camera still at an angle, not straight down; re-run if it moves |
+| C8 tools (`tools.py`) | runs on hardware at 5 Hz (dry run). Ignores blobs off the mat (MAT_MARGIN_MM 40) after false hits on pliers and the arm next to the mat. Not yet tested with taped tools; HSV ranges need tuning |
 | C9 accuracy | open |
 | C10 hands (`hands.py`) | not written; needs the hand-over spot's mat coordinates |
 | C11 fail-safe | `tools.py` exits on camera loss; same rule needed in `hands.py` |
