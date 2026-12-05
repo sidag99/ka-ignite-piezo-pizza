@@ -34,8 +34,8 @@ The arm kit is NormaCore's **ElRobot** (details and assembly manuals in the [nor
 | Talking and status | Microphone sensor board (bare board) | 1 | Analog, so it can't plug into the Mac or Pi directly. Voice uses the laptop's microphone; this board is a backup |
 | Talking and status | Speakers | 1 | Spoken replies ("here's the screwdriver", "stopping, hand detected") |
 | Talking and status | 7" touch display | 1 | Status screen for the judges: what it heard, what it sees, safety state |
-| Talking and status | Small LED screen | 1 | RUN / STOP on the stop box |
-| Talking and status | Push button | 1 (get 1 more) | STOP and RESUME on the stop box |
+| Talking and status | Small OLED screen (Joy-IT SBC-OLED01 V2, 0.96", 128×64, I2C) | 1 | RUN / STOP and the selected command on the stop box |
+| Talking and status | Push button | 5 | STOP, RESUME, SELECT, GO and HOME on the stop box |
 | Talking and status | Xbox controller | 1 | Driving the arm by hand while teaching positions |
 | Power and network | Cudy router | 1 | Our own network for the Mac, the Pi, laptops and the stop box |
 | Power and network | Power strip with switch | 1 | Hard off switch: cuts the arm's power at once |
@@ -51,7 +51,6 @@ The arm kit is NormaCore's **ElRobot** (details and assembly manuals in the [nor
 ## Still to sort out
 
 - [ ] Check we have the demo tools
-- [ ] Get a second push button (one each for STOP and RESUME)
 - [ ] TPU filament for soft jaw pads (makerspace)
 - [ ] Coloured tape for tool handles (help desk)
 - [ ] Find out how much the ElRobot can carry; drop the pliers and wire stripper if they're too heavy
