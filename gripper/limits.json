@@ -2,21 +2,26 @@
   "servo_id": 8,
   "open_is_max": true,
   "open_pos": 0.05,
-
   "default_tool": "cutter",
   "default_limit_pct": 25,
   "tools": {
-    "screwdriver": {"limit_pct": 25},
-    "cutter":      {"limit_pct": 25},
-    "tool3":       {"limit_pct": 25}
+    "screwdriver": {
+      "limit_pct": 25
+    },
+    "cutter": {
+      "limit_pct": 25
+    },
+    "tool3": {
+      "limit_pct": 25
+    }
   },
-
   "close_step": 0.02,
   "stall_gap": 0.08,
   "hold_squeeze": 0.02,
   "closed_empty_pos": 0.95,
-
   "window_s": 0.5,
   "tug_time_s": 0.15,
-  "tug_delta_pct": 15
+  "tug_delta_pct": 15,
+  "piezo_enabled": true,
+  "piezo_grace_s": 0.5
 }

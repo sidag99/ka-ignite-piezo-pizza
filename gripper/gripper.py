@@ -4,6 +4,7 @@ Piezo Pizza - gripper code (role B, tasks B6-B8).
   B6  read the gripper servo (position + load) and publish gripper/state 20x/s
   B7  close_gentle: close slowly until the load hits the tool's limit, then hold
   B8  release_on_tug: when armed, open the jaws if the load jumps for 0.15 s
+      OR the piezo pad reports a press (gripper/piezo from the piezo Pico)
 
 Two modes:
   --sim       fake servo, runs on any laptop, no arm needed (for testing logic)
@@ -13,10 +14,13 @@ Keyboard (type a letter + Enter):
   o = open      c = close_gentle (current tool)   r = arm release_on_tug
   t <name> = pick tool (e.g. "t cutter")           s = show state      q = quit
   sim only:  p = simulate a person pulling the tool   m = simulate the arm moving
+             k = simulate a piezo press (as if gripper/piezo said press=true)
 
 Messages (if paho-mqtt is installed and a broker is reachable):
   publishes  gripper/state   {"pos_pct", "load_pct", "holding": bool, "tug": bool, "ts"}   (common/topics.md)
   listens    gripper/cmd     {"action": "open"|"close_gentle"|"release_on_tug", "limit_pct": number}
+  listens    gripper/piezo   {"level", "touch": bool, "press": bool, "ts"}   (piezo Pico, gripper/piezo/main.py)
+             -> only used while armed; a press opens the jaws. No piezo Pico = works exactly as before.
 
 Credits: Station access copied from NormaCore's examples
 (norma-core/software/station/shared/station_py, examples/st3215-remote-teleop-py).
@@ -37,6 +41,7 @@ from pathlib import Path
 
 TOPIC_STATE = "gripper/state"
 TOPIC_CMD = "gripper/cmd"
+TOPIC_PIEZO = "gripper/piezo"
 RATE_HZ = 20
 
 # ST3215 registers (from NormaCore's st3215.py)
@@ -230,6 +235,14 @@ class Gripper:
         self.closing_slow_since = None
         self.limit_override = None
         self.tug = False
+        self.armed_at = 0.0
+        self.piezo_press_at = 0.0   # when (our clock) the piezo last said press=true
+
+    def piezo(self, d):
+        """Called for every gripper/piezo message. Uses OUR receive time, not the Pico's ts
+        (the two clocks can disagree)."""
+        if d.get("press"):
+            self.piezo_press_at = time.time()
 
     def tool_limit(self):
         if self.limit_override is not None:
@@ -260,6 +273,7 @@ class Gripper:
             log.warning("release_on_tug ignored: not holding anything")
             return
         self.mode = "armed"
+        self.armed_at = time.time()
         self.hist.clear()
         self.jump_since = None
         log.info("ARMED: will let go when pulled")
@@ -295,8 +309,13 @@ class Gripper:
                 self.mode = "idle"
 
         elif self.mode == "armed":
+            why = None
             if self._tug_detected(now):
-                log.info("TUG detected -> letting go")
+                why = "servo load jump"
+            elif self._piezo_press(now):
+                why = "piezo press"
+            if why:
+                log.info("TUG detected (%s) -> letting go", why)
                 self.tug = True
                 await self.open()
                 self.mode = "released"
@@ -312,6 +331,14 @@ class Gripper:
         base = sum(old) / len(old)
         return len(recent) >= 2 and all(abs(l - base) > delta for l in recent)
 
+    def _piezo_press(self, now):
+        """A fresh piezo press, at least piezo_grace_s after arming (so the jerk when the arm
+        stops at the handover pose doesn't count), and not older than 0.3 s."""
+        if not self.L.get("piezo_enabled", True):
+            return False
+        t = self.piezo_press_at
+        return t > self.armed_at + self.L.get("piezo_grace_s", 0.5) and now - t < 0.3
+
     def state(self):
         # common/topics.md: {"pos_pct", "load_pct", "holding", "tug", "ts"}; pos_pct 0 = open, 100 = closed
         return {"pos_pct": round(self.pos * 100, 1), "load_pct": self.load, "holding": self.holding,
@@ -322,7 +349,7 @@ class Gripper:
 # MQTT (optional) and keyboard
 # --------------------------------------------------------------------------
 
-def make_mqtt(host, port, on_cmd):
+def make_mqtt(host, port, on_cmd, on_piezo):
     try:
         import paho.mqtt.client as mqtt
     except ImportError:
@@ -335,9 +362,14 @@ def make_mqtt(host, port, on_cmd):
 
     def on_message(_c, _u, msg):
         try:
-            on_cmd(json.loads(msg.payload.decode()))
+            d = json.loads(msg.payload.decode())
         except Exception as e:
-            log.error("bad gripper/cmd message %r: %s", msg.payload, e)
+            log.error("bad %s message %r: %s", msg.topic, msg.payload, e)
+            return
+        if msg.topic == TOPIC_PIEZO:
+            on_piezo(d)
+        else:
+            on_cmd(d)
 
     c.on_message = on_message
     try:
@@ -346,6 +378,7 @@ def make_mqtt(host, port, on_cmd):
         log.warning("no broker at %s:%d (%s) -> running without messages", host, port, e)
         return None
     c.subscribe(TOPIC_CMD)
+    c.subscribe(TOPIC_PIEZO)
     c.loop_start()
     log.info("MQTT connected to %s:%d", host, port)
     return c
@@ -376,7 +409,10 @@ async def main_async(args):
     def on_mqtt_cmd(d):
         loop.call_soon_threadsafe(cmds.put_nowait, d)
 
-    mq = None if args.no_mqtt else make_mqtt(args.mqtt_host, args.mqtt_port, on_mqtt_cmd)
+    def on_mqtt_piezo(d):
+        loop.call_soon_threadsafe(g.piezo, d)
+
+    mq = None if args.no_mqtt else make_mqtt(args.mqtt_host, args.mqtt_port, on_mqtt_cmd, on_mqtt_piezo)
     keys = asyncio.Queue()
     threading.Thread(target=keyboard_thread, args=(loop, keys), daemon=True).start()
     print(__doc__.split("Messages")[0].split("Keyboard")[1])
@@ -406,6 +442,8 @@ async def main_async(args):
                 servo.pull(); log.info("(sim) person pulls")
             elif args.sim and k == "m":
                 servo.wiggle(); log.info("(sim) arm moving")
+            elif args.sim and k == "k":
+                g.piezo({"press": True}); log.info("(sim) piezo press")
         # messages
         while not cmds.empty():
             d = cmds.get_nowait()
