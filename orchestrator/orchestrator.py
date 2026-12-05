@@ -72,6 +72,15 @@ def load_arm_base(path: Path = ARM_BASE_FILE) -> dict | None:
         return None
 
 
+# One-step actions for trying the arm from the stop box menu: intent = arm action -> (said first, said on fail).
+MANUAL = {
+    "upright": ("Standing up.", "I couldn't stand up."),
+    "jaw_open": ("Opening the jaws.", "I couldn't open the jaws."),
+    "jaw_close": ("Closing the jaws.", "I couldn't close the jaws."),
+    "wrist_spin": ("Turning the wrist.", "I couldn't turn the wrist."),
+}
+
+
 class StepFailed(Exception):
     pass
 
@@ -156,6 +165,13 @@ class Orchestrator:
                 self.say("Put the tool back first.")
             else:
                 self.start("dance", self.dance())
+        elif intent in MANUAL:
+            if self.busy():
+                self.say(f"Busy with the {self.job_name}. Press HOME to cancel it.")
+            elif not self.safety_ok():
+                self.say("The stop is on. Press RESUME first.")
+            else:
+                self.start(intent, self.manual(intent))
         elif intent == "resume":
             self.say("Press RESUME on the stop box.")
 
@@ -217,6 +233,12 @@ class Orchestrator:
         await self.arm_step({"action": "dance", "speed": "normal"}, "I can't dance right now.",
                             timeout=max(self.step_timeout, DANCE_TIMEOUT_S))
         await self.go_home()
+
+    async def manual(self, intent: str) -> None:
+        """One arm action from the stop box menu; the arm stays where it ends (HOME brings it back)."""
+        start_text, fail_text = MANUAL[intent]
+        self.say(start_text)
+        await self.arm_step({"action": intent, "speed": "normal"}, fail_text)
 
     async def wait_taken(self, name: str) -> bool:
         """True once the person has taken the tool; False after give_up_s. StepFailed if the gripper goes quiet."""

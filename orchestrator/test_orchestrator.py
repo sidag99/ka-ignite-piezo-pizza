@@ -377,6 +377,38 @@ def test_dance_fails_says_so_and_goes_home():
     run(go())
 
 
+def test_upright_stands_up_and_stays():
+    async def go():
+        w = World()
+        w.safe()
+        w.msg("voice/intent", intent="upright", tool=None)
+        await w.settle(0.4)
+        assert w.arm_cmds() == ["upright"]          # no home afterwards: it stays up
+        assert "Standing up." in w.said() and not w.orch.busy()
+    run(go())
+
+
+def test_jaw_and_wrist_actions_pass_through():
+    async def go():
+        w = World()
+        w.safe()
+        for intent in ("jaw_open", "jaw_close", "wrist_spin"):
+            w.msg("voice/intent", intent=intent, tool=None)
+            await w.settle(0.3)
+        assert w.arm_cmds() == ["jaw_open", "jaw_close", "wrist_spin"]
+        assert "Turning the wrist." in w.said() and not w.orch.busy()
+    run(go())
+
+
+def test_no_upright_while_stopped():
+    async def go():
+        w = World()
+        w.msg("voice/intent", intent="upright", tool=None)
+        await w.settle(0.3)
+        assert w.arm_cmds() == [] and "The stop is on. Press RESUME first." in w.said()
+    run(go())
+
+
 def test_no_dance_while_stopped_or_busy():
     async def go():
         w = World()

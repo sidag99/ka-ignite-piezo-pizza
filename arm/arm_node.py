@@ -17,8 +17,8 @@ close fully (missed: open, up, down again, one more try, then fail); ease off a 
 place_in_holder (A12, no holders): the same way down at common/drop_spot.json, jaws open, up, home.
 
 dance (A15): fast climb to straight up facing forward (nothing sweeps over the bench), then a flowing
-groove streamed on the beat, several joints at once (DANCE_KEYS): body sway, snake wave, nod-and-clap,
-big spin, a pose; then home. The moves are small offsets from
+groove streamed on the beat, several joints at once (DANCE_KEYS): a slow worm-like wave running up the
+arm, then the same while the base sways, a bow; then home. The moves are small offsets from
 `upright` (DANCE below), each checked against joint limits and collisions; a dance move that fails the
 check is skipped, not forced. Safety works as for every move: STOP holds the arm at once and the
 dance reports fail. Untested on the real arm until it is tried with the bench clear.
@@ -52,6 +52,8 @@ NORMAL_SPEED = 300  # servo steps/s
 ACCEL = 10
 GRIP_OPEN = 0.95  # 1.0 strains the gripper against its end stop
 GRIP_CLOSED_DEFAULT = 0.2  # until B's close_gentle takes over
+GRIP_SHUT = 0.05          # jaw_close (stop box CLOSE JAW): nearly shut, not straining against the stop
+SPIN_MARGIN_RAD = 0.05    # wrist_spin turns to this far inside each end of the wrist's range
 WATCH_PERIOD_S = 0.05
 # arm/joints (for the status screen's 3D arm): positions of these model frames, base to tool point.
 SKELETON = ["base_link", "Joint_01_1", "Joint_02_1", "Joint_03_v1_1", "Joint_04_v1_1", "Joint_05_v1_1",
@@ -85,24 +87,28 @@ HOME_TOLERANCE_RAD = 0.05  # ~3 deg: already at home, skip the trip up to uprigh
 # motion flows instead of stopping between moves. Motors: 1 base turn, 2 shoulder lean, 4 elbow,
 # 5 forearm turn, 6 wrist bend, 7 wrist turn. All keyframes and the paths between them are checked
 # against joint limits and collisions before the dance starts; one that fails is left out.
-DANCE_SPEED = 1500        # servo steps/s, the driver's maximum (normal moves: NORMAL_SPEED)
-DANCE_ACCEL = 80          # snappy (driver max 100; normal moves: ACCEL)
+DANCE_SPEED = 700         # servo steps/s: smooth, not snappy (driver max 1500; normal moves: NORMAL_SPEED)
+DANCE_ACCEL = 25          # gentle starts and stops (driver max 100; normal moves: ACCEL)
 DANCE_CLIMB_SPEED = 800   # the trip up to straight-up before the groove
 DANCE_BASE_TURN = 0.0     # the groove faces forward: upright's own base turn (-1.5) sits near the -1.55 stop
-_SWAY_R = (0.55, {1: 0.7, 2: 0.2, 4: -0.45, 6: 0.6, 7: -1.2}, None)
-_SWAY_L = (0.55, {1: -0.7, 2: -0.2, 4: 0.45, 6: -0.6, 7: 1.2}, None)
-_SNAKE_A = (0.5, {1: 0.25, 4: 0.8, 5: 1.0, 6: -0.9}, None)
-_SNAKE_B = (0.5, {1: -0.25, 4: -0.8, 5: -1.0, 6: 0.9}, None)
-_CLAP_OPEN = (0.3, {2: 0.15, 4: 0.3, 6: 0.7}, 0.95)
-_CLAP_SHUT = (0.3, {2: -0.1, 4: -0.2, 6: -0.3}, 0.3)
-DANCE_KEYS: list[tuple[float, dict[int, float], float | None]] = [
-    _SWAY_R, _SWAY_L, _SWAY_R, _SWAY_L,                                # body sway, wrist counter-twist
-    _SNAKE_A, _SNAKE_B, _SNAKE_A, _SNAKE_B,                            # snake wave through the arm
-    _CLAP_OPEN, _CLAP_SHUT, _CLAP_OPEN, _CLAP_SHUT, _CLAP_OPEN, _CLAP_SHUT,   # nod and clap on the beat
-    (0.7, {1: 1.0, 5: 0.8, 6: 0.4, 7: 2.4}, None),                     # big spin one way...
-    (0.7, {1: -1.0, 5: -0.8, 6: -0.4, 7: -2.4}, None),                 # ...and the other
-    (0.9, {1: 0.4, 2: 0.3, 4: 0.7, 6: 1.0, 7: 0.0}, 0.95),             # strike a pose
-]
+
+
+def _worm(cycles: int, steps_per_cycle: int, beat: float, sway: float) -> list:
+    """A wave running up the arm like a worm: shoulder (2), elbow (4) and wrist (6) bend in the same plane,
+    each a little after the one below it; the wrist turn (7) rolls along, the base (1) sways at half pace."""
+    keys = []
+    for i in range(cycles * steps_per_cycle):
+        ph = 2 * math.pi * i / steps_per_cycle
+        keys.append((beat, {2: 0.22 * math.sin(ph), 4: 0.45 * math.sin(ph - 1.0), 6: 0.55 * math.sin(ph - 2.0),
+                            7: 0.35 * math.sin(ph - 2.5), 1: sway * math.sin(ph / 2)}, None))
+    return keys
+
+
+DANCE_KEYS: list[tuple[float, dict[int, float], float | None]] = (
+    _worm(2, 8, 0.4, 0.0)                                              # wriggle in place
+    + _worm(4, 8, 0.4, 0.5)                                            # wriggle while swaying side to side
+    + [(1.2, {2: 0.1, 4: 0.3, 6: 0.6, 7: 0.0}, 0.95)]                  # a bow, jaws open (then it settles
+)                                                                      # back to straight up and goes home)
 
 
 class SafetyGate:
@@ -183,6 +189,10 @@ class StationMover:
 
     def gripper_fraction(self) -> float:
         return self.svc._gripper_fraction(self.current()[7])
+
+    def joint_range(self, motor: int) -> tuple[float, float]:
+        lim = self.svc.mapper.limits[motor - 1]
+        return lim.lower, lim.upper
 
     def solve_tcp(self, xyz: tuple[float, float, float], jaw_yaw: float, seed: list[float]) -> tuple[list[float] | None, str | None]:
         """Joint angles that put the tool point at xyz (arm frame, m) pointing straight down, the jaws opening
@@ -277,6 +287,9 @@ class FakeMover:
 
     def gripper_fraction(self) -> float:
         return self.angles[7] / 2.2
+
+    def joint_range(self, motor: int) -> tuple[float, float]:
+        return -2.0, 2.0
 
     def solve_tcp(self, xyz, jaw_yaw: float, seed: list[float]):
         """Pretend IK: reaches 0.22 m from the base; the angles just encode the target (for tests)."""
@@ -391,6 +404,14 @@ class ArmNode:
         action, tool = cmd.get("action"), cmd.get("tool")
         if action == "home":
             return self._home_steps()
+        if action == "upright":
+            return [("pose", "upright")]              # straight up and stays there (until home or another action)
+        if action == "jaw_open":
+            return [("grip", GRIP_OPEN)]
+        if action == "jaw_close":
+            return [("grip", GRIP_SHUT)]
+        if action == "wrist_spin":
+            return self._spin_steps()
         if action == "go_handover":
             # lift high first (upright), then over to the hand-over spot: the tool never sweeps low
             if "upright" not in self.poses or self._near("handover"):
@@ -479,6 +500,24 @@ class ArmNode:
                          ("pose", "_place_above")]
         home = "home" if "home" in self.poses else "rest"
         return steps + ([("pose", "upright")] if "upright" in self.poses else []) + [("slow_pose", home)]
+
+    def _spin_steps(self) -> list[tuple[str, object]]:
+        """The wrist turn (motor 7) to one end of its range, to the other, and back. From home the jaws rest
+        on the table, so it lifts to upright first (and stays there)."""
+        home = "home" if "home" in self.poses else "rest"
+        steps: list[tuple[str, object]] = []
+        start = self.mover.current()
+        if "upright" in self.poses and self._near(home):
+            steps.append(("pose", "upright"))
+            start = list(self.poses["upright"])
+        low, high = self.mover.joint_range(7)
+        for name, angle in (("_spin_a", low + SPIN_MARGIN_RAD), ("_spin_b", high - SPIN_MARGIN_RAD),
+                            ("_spin_back", start[6])):
+            pose = list(start)
+            pose[6] = angle
+            self.poses[name] = pose
+            steps.append(("pose", name))
+        return steps
 
     def _home_steps(self) -> list[tuple[str, object]]:
         """Up to upright first, then slowly down to home: going straight there drags the gripper on the table.

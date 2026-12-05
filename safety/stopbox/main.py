@@ -3,7 +3,8 @@
 # Buttons (each between its pin and GND, internal pull-up, pressed = 0):
 #   STOP    -> safety/estop {"pressed": true} (stays until RESUME)
 #   RESUME  -> safety/estop {"pressed": false} (nothing moves until a new command)
-#   SELECT  -> steps the screen: screwdriver > cutter > tool 3 > tidy > dance (sends nothing)
+#   SELECT  -> steps the screen: screwdriver > cutter > tool 3 > tidy > dance > upright >
+#               open jaw > close jaw > spin wrist (sends nothing)
 #   GO      -> runs what the screen shows (voice/intent). Does nothing while STOPPED.
 #   HOME    -> voice/intent home (ends the job, arm goes home. Not a safety stop.)
 # safety/estop is sent 10x per second all the time, so safety knows the box is alive: over Wi-Fi, and over
@@ -42,6 +43,10 @@ CHOICES = [
     ("TOOL 3",      {"intent": "fetch", "tool": "tool3"}),
     ("TIDY",        {"intent": "tidy", "tool": None}),
     ("DANCE",       {"intent": "dance", "tool": None}),
+    ("UPRIGHT",     {"intent": "upright", "tool": None}),   # arm straight up and stays there; HOME brings it down
+    ("OPEN JAW",    {"intent": "jaw_open", "tool": None}),
+    ("CLOSE JAW",   {"intent": "jaw_close", "tool": None}),
+    ("SPIN WRIST",  {"intent": "wrist_spin", "tool": None}),  # wrist turn end to end and back
 ]
 
 SOCK_TIMEOUT_S = 2          # a network read/write/connect may wait at most this long

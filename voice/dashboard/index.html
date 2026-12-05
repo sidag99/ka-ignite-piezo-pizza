@@ -139,7 +139,8 @@ const REASONS = { hand_in_work_zone: "Hand in the work zone", estop: "Stop butto
                   heartbeat_lost: "Lost contact" };
 const ACTIONS = { home: "Going home", pick_from_holder: "Taking a tool from its holder",
                   go_handover: "Handing over", pick_at: "Picking up a tool", place_in_holder: "Putting a tool away",
-                  dance: "Dancing" };
+                  dance: "Dancing", upright: "Standing up",
+                  jaw_open: "Opening the jaws", jaw_close: "Closing the jaws", wrist_spin: "Turning the wrist" };
 
 // ---- tiny MQTT 3.1.1 subscriber over WebSocket -------------------------------
 function mqttSubscribe(url, topics, onMessage, onState) {

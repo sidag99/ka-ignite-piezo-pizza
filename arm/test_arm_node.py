@@ -5,7 +5,7 @@ import time
 
 import pytest
 
-from arm_node import DANCE_BASE_TURN, DANCE_CLIMB_SPEED, DANCE_KEYS, DANCE_SPEED, HOME_DOWN_FACTOR, SLOW_FACTOR, NORMAL_SPEED, ArmNode, FakeMover, SafetyGate
+from arm_node import GRIP_OPEN, GRIP_SHUT, SPIN_MARGIN_RAD, DANCE_BASE_TURN, DANCE_CLIMB_SPEED, DANCE_KEYS, DANCE_SPEED, HOME_DOWN_FACTOR, SLOW_FACTOR, NORMAL_SPEED, ArmNode, FakeMover, SafetyGate
 
 POSES = {"rest": [0.1] * 8, "handover": [0.2] * 8, "above_screwdriver": [0.3] * 8, "in_screwdriver": [0.4] * 8}
 
@@ -220,6 +220,61 @@ def test_goto_only_when_allowed():
         safety(node, "RUN")
         await run_cmd(node, {"action": "goto", "pose": "handover"})
         assert node.result == "ok" and mover.log[0][1][1] == POSES["handover"][0]
+    asyncio.run(go())
+
+
+def test_upright_goes_straight_up_and_stays():
+    async def go():
+        node, mover, _ = make()
+        node.poses["upright"] = [0.5] * 8
+        safety(node, "RUN")
+        await run_cmd(node, {"action": "upright"})
+        assert node.result == "ok" and [e[1][1] for e in mover.log if e[0] == "move"] == [0.5]
+    asyncio.run(go())
+
+
+def test_upright_fails_when_not_taught():
+    async def go():
+        node, mover, _ = make()
+        safety(node, "RUN")
+        await run_cmd(node, {"action": "upright"})
+        assert node.result == "fail" and "upright" in node.reason and mover.log == []
+    asyncio.run(go())
+
+
+def test_jaw_open_and_close():
+    async def go():
+        node, mover, _ = make()
+        safety(node, "RUN")
+        await run_cmd(node, {"action": "jaw_open"})
+        safety(node, "RUN")
+        await run_cmd(node, {"action": "jaw_close"})
+        grips = [e[1][8] for e in mover.log if e[0] == "move"]
+        assert node.result == "ok" and grips == [mover.gripper_angle(GRIP_OPEN), mover.gripper_angle(GRIP_SHUT)]
+    asyncio.run(go())
+
+
+def test_wrist_spin_whole_range_and_back():
+    async def go():
+        node, mover, _ = make(move_time_s=0.05)
+        mover.angles[6] = 0.3
+        safety(node, "RUN")
+        await run_cmd(node, {"action": "wrist_spin"})
+        wrist = [e[1][7] for e in mover.log if e[0] == "move"]
+        low, high = mover.joint_range(7)
+        assert node.result == "ok" and wrist == [low + SPIN_MARGIN_RAD, high - SPIN_MARGIN_RAD, 0.3]
+    asyncio.run(go())
+
+
+def test_wrist_spin_from_home_lifts_first():
+    async def go():
+        node, mover, _ = make(move_time_s=0.05)
+        node.poses["upright"] = [0.5] * 8
+        mover.angles = list(POSES["rest"])
+        safety(node, "RUN")
+        await run_cmd(node, {"action": "wrist_spin"})
+        moves = [e[1] for e in mover.log if e[0] == "move"]
+        assert node.result == "ok" and moves[0][1] == 0.5 and moves[-1][7] == 0.5   # up, spin, back to upright's
     asyncio.run(go())
 
 

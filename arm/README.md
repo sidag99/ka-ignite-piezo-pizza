@@ -71,7 +71,7 @@ Teach a pose by hand: `teach_pose.py release` (from rest, the arm goes limp), mo
 
 Listens on `arm/cmd`, reports `arm/status` at 10 Hz and when an action ends. It moves only while the latest `safety/state` is RUN or SLOW and younger than 300 ms; SLOW (or `"speed": "slow"`) = 30% speed. If the signal turns STOP, goes stale or stops coming mid-move, every motor holds where it is (torque stays on, the jaws don't open) and the action reports `result: fail`.
 
-- Actions: `home` (pose `home`, else `rest`), `go_handover` (`handover`), `dance` (A15), `pick_at` (A11, below), `place_in_holder` (A12: put down at the drop spot), `pick_from_holder` (unused: no holders). An action whose positions aren't in `poses.json` yet fails at once without moving.
+- Actions: `home` (pose `home`, else `rest`), `go_handover` (`handover`), `dance` (A15), `upright` (straight up, stays), `jaw_open` / `jaw_close` (jaws only), `wrist_spin` (motor 7 end to end and back; from home it lifts to upright first), `pick_at` (A11, below), `place_in_holder` (A12: put down at the drop spot), `pick_from_holder` (unused: no holders). An action whose positions aren't in `poses.json` yet fails at once without moving.
 - `home` first lifts to `upright` (so the gripper doesn't drag on the table), then lowers to home at 90% speed. `go_handover` also lifts to `upright` first, so the tool is held high on the way. Both skip the lift when the arm is already at the target. `place_in_holder` and `dance` end the same way home.
 - Publishes `arm/joints` at 10 Hz (9 points, base to tool tip) for the status screen's 3D arm. Display only.
 - Every arm move is checked for collisions and joint limits in the model first.
