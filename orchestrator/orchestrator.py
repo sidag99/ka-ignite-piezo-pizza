@@ -43,12 +43,15 @@ SEEN_MAX_AGE_S = 1.0     # vision/tools older than this: we can't see the tool
 SAFETY_MAX_AGE_S = 0.3   # same as the arm (rule A)
 START_TIMEOUT_S = 3.0    # the arm must take a command within this
 STEP_TIMEOUT_S = 30.0    # and finish it within this
+PICK_TIMEOUT_S = 60.0    # pick_at: up, down slowly, close, and one retry (A13) if the jaws miss
 DANCE_TIMEOUT_S = 90.0   # the dance is one long arm step (up to upright, ~12 small moves, back to rest)
 REMIND_S = 20.0          # "please take the cutter" every 20 s
 GIVE_UP_S = 60.0         # nobody took it: put it down (drop spot) or go home holding it
 GRIPPER_MAX_AGE_S = 1.0  # gripper/state older than this: the gripper isn't there
 PICK_TRIES = 2           # tidy: give up on a tool after this many failed picks
 DROP_SPOT_FILE = Path(__file__).resolve().parent.parent / "common" / "drop_spot.json"
+ARM_BASE_FILE = Path(__file__).resolve().parent.parent / "common" / "arm_base.json"
+REACH_MM = 240           # the arm picks (gripper pointing down) up to about this far from its base axis
 
 
 def load_drop_spot(path: Path = DROP_SPOT_FILE) -> dict | None:
@@ -60,6 +63,15 @@ def load_drop_spot(path: Path = DROP_SPOT_FILE) -> dict | None:
         return None
 
 
+def load_arm_base(path: Path = ARM_BASE_FILE) -> dict | None:
+    """{"x_mm", "y_mm"}: the arm's base axis on the mat (A7), or None while it isn't measured."""
+    try:
+        d = json.loads(path.read_text())
+        return {"x_mm": float(d["x_mm"]), "y_mm": float(d["y_mm"])}
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
 class StepFailed(Exception):
     pass
 
@@ -67,10 +79,12 @@ class StepFailed(Exception):
 class Orchestrator:
     def __init__(self, publish, clock=time.monotonic, wall=time.time,
                  start_timeout=START_TIMEOUT_S, step_timeout=STEP_TIMEOUT_S, remind_s=REMIND_S,
-                 give_up_s=GIVE_UP_S, drop_spot: dict | None = None, require_gripper: bool = True):
+                 give_up_s=GIVE_UP_S, drop_spot: dict | None = None, require_gripper: bool = True,
+                 arm_base: dict | None = None):
         self.publish, self.clock, self.wall = publish, clock, wall
         self.start_timeout, self.step_timeout, self.remind_s = start_timeout, step_timeout, remind_s
         self.give_up_s, self.drop_spot, self.require_gripper = give_up_s, drop_spot, require_gripper
+        self.arm_base = arm_base   # None: no reach check, the arm decides
         self.gripper_at: float | None = None
         self.holding: str | None = None   # the tool the arm picked and still holds (A15: no dance with a tool)
         self.tools: list[dict] = []
@@ -177,8 +191,10 @@ class Orchestrator:
         spot = self.find(tool)
         if spot is None:
             raise StepFailed(f"I can't see the {name}.")
+        if self.too_far(spot):
+            raise StepFailed(f"The {name} is too far away for me. Please put it closer to me.")
         await self.arm_step({"action": "pick_at", "tool": tool, **spot, "speed": "normal"},
-                            f"I couldn't pick up the {name}.")
+                            f"I couldn't pick up the {name}.", PICK_TIMEOUT_S)
         self.holding = tool
         await self.arm_step({"action": "go_handover", "tool": tool, "speed": "slow"},
                             f"I couldn't bring you the {name}.")
@@ -229,13 +245,18 @@ class Orchestrator:
             tool = todo[0]
             name = TOOL_NAMES[tool]
             picked = gone = False
+            spot = self.find(tool)
+            if spot is not None and self.too_far(spot):
+                given_up.add(tool)
+                self.say(f"The {name} is too far away for me. Please put it back yourself.")
+                continue
             for _ in range(PICK_TRIES):
                 spot = self.find(tool)
                 if spot is None:
                     gone = True
                     break
                 try:
-                    await self.arm_step({"action": "pick_at", "tool": tool, **spot, "speed": "normal"}, "")
+                    await self.arm_step({"action": "pick_at", "tool": tool, **spot, "speed": "normal"}, "", PICK_TIMEOUT_S)
                     picked = True
                     self.holding = tool
                     break
@@ -326,6 +347,12 @@ class Orchestrator:
                       key=lambda t: -(t.get("conf") or 0))
         return list(dict.fromkeys(t["id"] for t in seen))
 
+    def too_far(self, spot: dict) -> bool:
+        """Further from the arm's base than it can reach (only once common/arm_base.json is measured)."""
+        if self.arm_base is None:
+            return False
+        return math.hypot(spot["x_mm"] - self.arm_base["x_mm"], spot["y_mm"] - self.arm_base["y_mm"]) > REACH_MM
+
     def find(self, tool: str) -> dict | None:
         if self.tools_at is None or self.clock() - self.tools_at > SEEN_MAX_AGE_S:
             return None
@@ -355,8 +382,9 @@ async def main() -> None:
 
     loop = asyncio.get_running_loop()
     client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
-    drop = load_drop_spot()
-    orch = Orchestrator(lambda t, p: client.publish(t, json.dumps(p)), drop_spot=drop,
+    drop, base = load_drop_spot(), load_arm_base()
+    print("arm base:", base or "not measured: no reach check", flush=True)
+    orch = Orchestrator(lambda t, p: client.publish(t, json.dumps(p)), drop_spot=drop, arm_base=base,
                         require_gripper=not args.no_gripper)
     topics = ["voice/intent", "vision/tools", "arm/status", "gripper/state", "safety/state"]
     client.on_connect = lambda c, *_: c.subscribe([(t, 0) for t in topics])

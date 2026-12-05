@@ -405,3 +405,43 @@ def test_no_dance_while_holding_a_tool():
         await w.settle(0.05)
         assert "dance" not in w.arm_cmds() and "Put the tool back first." in w.said()
     run(go())
+
+
+BASE = {"x_mm": 306.6, "y_mm": 491.0}   # the measured arm base (Sat 5 Dec)
+NEAR = {"id": "screwdriver", "x_mm": 330.0, "y_mm": 330.0, "z_mm": 8.0, "yaw_deg": 0.0, "conf": 0.9}   # 16 cm out
+FAR = {"id": "cutter", "x_mm": 372.0, "y_mm": 165.0, "z_mm": 8.0, "yaw_deg": 90.0, "conf": 0.9}      # 33 cm out
+
+
+def test_fetch_too_far_asks_to_move_it():
+    async def go():
+        w = World(arm_base=BASE)
+        w.safe(); w.see(FAR)
+        w.msg("voice/intent", intent="fetch", tool="cutter")
+        await w.settle(0.3)
+        assert "pick_at" not in w.arm_cmds()
+        assert any("too far" in s for s in w.said())
+    run(go())
+
+
+def test_fetch_within_reach_picks():
+    async def go():
+        w = World(arm_base=BASE)
+        w.safe(); w.see(NEAR)
+        w.msg("voice/intent", intent="fetch", tool="screwdriver")
+        await w.settle(0.3)
+        assert w.arm_cmds()[:1] == ["pick_at"]
+    run(go())
+
+
+def test_tidy_skips_a_tool_out_of_reach():
+    async def go():
+        w = World(arm_base=BASE, drop_spot={"x_mm": 450.0, "y_mm": 400.0, "radius_mm": 40.0})
+        w.safe(); w.see(FAR, NEAR)
+        w.msg("voice/intent", intent="tidy")
+        for _ in range(20):
+            w.see(FAR, NEAR)
+            await w.settle(0.1)
+        picks = [p["tool"] for t, p in w.sent if t == "arm/cmd" and p["action"] == "pick_at"]
+        assert picks == ["screwdriver"]
+        assert any("cutter is too far" in s for s in w.said())
+    run(go())
