@@ -111,6 +111,8 @@ Buttons need no resistors: turn on the Pico's internal pull-up (`Pin(14, Pin.IN,
 
 **Done when:** 20 presses in a row each show up correctly, and SELECT + GO fetches each tool, tidies and starts the dance.
 
+**Status (Sat 5 Dec):** built and running (`safety/stopbox/`). All 5 buttons and the screen work; heartbeat 10 times a second. Fixed today: the box froze inside the MQTT library (reads now time out after 2 s, plus a watchdog restart), and heartbeat gaps of 0.9–2.9 s (the box now listens only to the slow `safety/display`): 2 min on the Pico, longest gap 0.51 s. Not yet checked: the 20-press test and SELECT + GO for every item. Open: HOME pressed during STOP runs on RESUME.
+
 - [ ] E5 done
 
 ### E6 · Safety code
@@ -118,6 +120,8 @@ Buttons need no resistors: turn on the Pico's internal pull-up (`Pin(14, Pin.IN,
 **Do:** on the Mac, write the safety supervisor (it runs next to the arm, so no network sits between them). It sends `safety/state` 10 times a second: STOP if the stop box is pressed, or if no stop-box message came for 0.5 s. Otherwise RUN. (Hand detection comes in E10.)
 
 **Done when:** pressing STOP, and unplugging the stop box, each send STOP within 0.5 s.
+
+**Status (Sat 5 Dec):** `safety/supervisor.py` written, 16 tests (also covers E10's hand rule once `vision/hand` runs; `--no-vision` until then). On the real arm: STOP pressed mid-move froze it within about 0.15 s. Not yet tested: unplugging the stop box, and the power strip.
 
 - [ ] E6 done
 
@@ -132,6 +136,8 @@ Buttons need no resistors: turn on the Pico's internal pull-up (`Pin(14, Pin.IN,
 5. Tape an outline of the work area and mark the hand-over spot.
 
 **Done when:** holders are fixed and `holders.json` is filled in.
+
+**Status (Sat 5 Dec):** no holders (tools lie on the mat). Hand-over spot measured: mat (88, 226, 55) mm in `common/handover_spot.json`, with the arm's `handover` pose re-taught to match. Drop spot for tidy (`common/drop_spot.json`) not measured yet.
 
 - [ ] E7 done
 
