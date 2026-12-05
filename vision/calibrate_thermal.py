@@ -2,7 +2,8 @@
 
 Run from this folder (nothing else using the webcam or the thermal camera):   python calibrate_thermal.py [seconds]
 While it records, move ONE hand slowly over the mat (pause a moment at several places, cover the whole mat),
-nobody else's hands over the mat. Webcam: MediaPipe palm centre, only hands over the mat (calib_side.json).
+nobody else's hands over the mat. Stand on the person's side (markers 0-1, beside the camera) so
+your body stays out of the thermal view. Webcam: MediaPipe palm centre, only hands over the mat (calib_side.json).
 Thermal: centre of the warmest blob. Pairs closer than MAX_DT_S in time give an affine map
 thermal pixel -> webcam pixel (RANSAC). Saves calib_thermal.json and calib_thermal_check.jpg.
 """
@@ -15,6 +16,7 @@ SECONDS = float(sys.argv[1]) if len(sys.argv) > 1 else 40
 MAX_DT_S = 0.12
 WARM_ABOVE_C = 4.0          # blob = pixels this much warmer than the frame median
 PALM = [0, 5, 9, 13, 17]
+MIN_SPREAD_PX = (300, 150)   # hand positions must cover this much of the webcam picture
 
 side = json.load(open(os.path.join(HERE, "calib_side.json")))
 H_side = np.array(side["H"]); W, Hm = (json.load(open(os.path.join(HERE, "calib.json")))[k] for k in ("W_mm", "H_mm"))
@@ -80,10 +82,13 @@ for t, f in therm:
     if abs(ct[i] - t) > MAX_DT_S or len(cams[i][1]) != 1: continue
     src.append(b[0]); dst.append(cams[i][1][0])
 src, dst = np.float32(src), np.float32(dst)
-np.savez(os.path.join(HERE, "calib_thermal_pairs.npz"), src=src, dst=dst)
 print(f"pairs (thermal blob + one webcam hand at the same time): {len(src)}", flush=True)
 if len(src) < 8:
     sys.exit("too few pairs: wave slower, over the whole mat, and keep other hands away")
+spread = dst.max(axis=0) - dst.min(axis=0)
+if spread[0] < MIN_SPREAD_PX[0] or spread[1] < MIN_SPREAD_PX[1]:
+    sys.exit(f"hand positions span only {spread[0]:.0f} x {spread[1]:.0f} webcam px (need {MIN_SPREAD_PX[0]} x {MIN_SPREAD_PX[1]}): "
+             "cover the whole mat; calib_thermal.json NOT changed")
 A, inl = cv2.estimateAffine2D(src, dst, ransacReprojThreshold=40)
 inl = inl.ravel().astype(bool)
 err = np.linalg.norm(cv2.transform(src.reshape(-1, 1, 2), A).reshape(-1, 2) - dst, axis=1)
