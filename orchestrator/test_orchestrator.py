@@ -237,6 +237,16 @@ def test_pliers_name_for_tool3():
     run(go())
 
 
+def test_new_items_are_known_and_spoken_by_name():
+    async def go():
+        w = World()
+        w.safe(); w.see()
+        w.msg("voice/intent", intent="fetch", tool="lip_balm")
+        await w.settle(0.2)
+        assert "I can't see the lip balm." in w.said()
+    run(go())
+
+
 # ---- gripper missing, nobody takes it ----
 
 DROP = {"x_mm": 50.0, "y_mm": 50.0, "radius_mm": 60.0}

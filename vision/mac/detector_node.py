@@ -10,6 +10,7 @@ Run (Mac, in vision/mac/.venv):
     PYTORCH_ENABLE_MPS_FALLBACK=1 .venv/bin/python detector_node.py --host localhost
 Teach the names (reference photos go to refs/, a handful per tool is enough):
     .venv/bin/python detector_node.py teach cutter              # next overhead frame, exactly one tool on the mat
+    (tools: screwdriver, cutter = KNIPEX, tool3 = needle-nose pliers, pencil, lip_balm, forceps)
     .venv/bin/python detector_node.py teach cutter --cam gripper  # next gripper frame, cutter between the jaws
     .venv/bin/python detector_node.py teach empty --cam gripper   # nothing between the jaws
     .venv/bin/python detector_node.py teach cutter --image shot.jpg   # from a saved picture instead
@@ -36,14 +37,16 @@ HERE = Path(__file__).resolve().parent
 REFS = HERE / "refs"                       # refs/overhead/<tool>/*.jpg, refs/gripper/<tool>/*.jpg
 WEIGHTS = HERE / "weights" / "yolov8s-worldv2.pt"
 CLIP_MODEL = "openai/clip-vit-base-patch32"
-TOOL_IDS = ("screwdriver", "cutter", "tool3")   # common/topics.md
+TOOL_IDS = ("screwdriver", "cutter", "tool3", "pencil", "lip_balm", "forceps")   # common/topics.md; at most 6
 EMPTY = "empty"                                 # gripper only: nothing between the jaws
-CLASSES = ["screwdriver", "pliers", "wire cutter", "wrench", "scissors", "tool"]
+CLASSES = ["screwdriver", "pliers", "wire cutter", "pencil", "pen", "lip balm", "chapstick", "small tube",
+           "forceps", "tweezers", "scissors", "tool"]   # what YOLO-World looks for; names come from refs/
 
 BOX_CONF = 0.10          # YOLO-World scores are low for these classes; naming does the real filtering
 MAX_BOX_FRAC = 0.25      # a box over a quarter of the picture is the mat or the table, not a tool
 NAME_SIM = 0.80          # cosine similarity to the nearest reference photo, below = not one of ours
 CROP_PAD = 0.15          # crop a little past the box so the whole tool is in the reference
+REF_TURNS = tuple(range(0, 360, 45))   # each overhead reference photo is compared at these turns
 STALE_S = 1.0            # skip frames older than this (the Pi's ts); the Pi also empties tools on stale boxes
 GRIPPER_HZ = 5.0
 
@@ -99,11 +102,15 @@ class Namer:
             for d in sorted((REFS / cam).glob("*")):
                 for p in sorted(d.glob("*.jpg")):
                     img = cv2.imread(str(p))
-                    if img is not None:
+                    if img is None:
+                        continue
+                    # the overhead camera sees tools turned any way on the mat: compare at 8 turns
+                    for a in (REF_TURNS if cam == "overhead" else (0,)):
                         names.append(d.name)
-                        crops.append(img)
+                        crops.append(turn(img, a))
             self.refs[cam] = (names, self.embed(crops) if crops else torch.empty(0, 512, device=DEV))
-            counts = {n: names.count(n) for n in dict.fromkeys(names)}
+            k = len(REF_TURNS) if cam == "overhead" else 1
+            counts = {n: names.count(n) // k for n in dict.fromkeys(names)}
             print(f"refs {cam}: {counts or 'none yet (teach them)'}")
 
     def name(self, cam: str, crops: list[np.ndarray]) -> list[tuple[str | None, float]]:
@@ -122,6 +129,18 @@ class Namer:
             n, s = max(best.items(), key=lambda kv: kv[1])
             out.append((n if s >= NAME_SIM else None, s))
         return out
+
+
+def turn(bgr: np.ndarray, deg: float) -> np.ndarray:
+    """The picture turned by deg, on a canvas big enough to keep it all, edges filled with the mat."""
+    if deg == 0:
+        return bgr
+    h, w = bgr.shape[:2]
+    s = int(np.hypot(h, w)) + 2
+    M = cv2.getRotationMatrix2D((w / 2, h / 2), deg, 1.0)
+    M[0, 2] += (s - w) / 2
+    M[1, 2] += (s - h) / 2
+    return cv2.warpAffine(bgr, M, (s, s), borderMode=cv2.BORDER_REPLICATE)
 
 
 def crop(bgr: np.ndarray, box) -> np.ndarray:
@@ -149,7 +168,7 @@ class Detector:
     def overhead(self, bgr: np.ndarray) -> list[dict]:
         boxes = self.finder.boxes(bgr)
         names = self.namer.name("overhead", [crop(bgr, b) for b in boxes])
-        best: dict[str, dict] = {}                       # one box per tool: the most similar
+        best: dict[str, dict] = {}                       # one box per tool id (so at most 6): the most similar
         for b, (n, s) in zip(boxes, names):
             if n is None or n == EMPTY:
                 continue
@@ -304,7 +323,7 @@ def once(args) -> None:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("mode", nargs="?", default="run", choices=["run", "teach"])
-    ap.add_argument("tool", nargs="?", help="teach: screwdriver / cutter / tool3 / empty")
+    ap.add_argument("tool", nargs="?", help="teach: " + " / ".join(TOOL_IDS) + " / empty")
     ap.add_argument("--host", default="localhost", help="MQTT broker (the Mac)")
     ap.add_argument("--port", type=int, default=1883)
     ap.add_argument("--cam", default="overhead", choices=["overhead", "gripper"])

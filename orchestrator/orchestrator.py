@@ -38,7 +38,8 @@ import math
 import time
 from pathlib import Path
 
-TOOL_NAMES = {"screwdriver": "screwdriver", "cutter": "cutter", "tool3": "pliers"}
+TOOL_NAMES = {"screwdriver": "screwdriver", "cutter": "cutter", "tool3": "pliers",
+              "pencil": "pencil", "lip_balm": "lip balm", "forceps": "forceps"}   # id -> spoken name
 SEEN_MAX_AGE_S = 1.0     # vision/tools older than this: we can't see the tool
 SAFETY_MAX_AGE_S = 0.3   # same as the arm (rule A)
 START_TIMEOUT_S = 3.0    # the arm must take a command within this

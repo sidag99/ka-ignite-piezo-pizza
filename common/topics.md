@@ -17,13 +17,13 @@ On the Mac, "Private Wi-Fi address" must be off for `Piezo`, or its address chan
 
 | Topic | Publisher | Rate | Payload |
 |---|---|---|---|
-| `voice/intent` | D | on event | `{"intent": "fetch"/"tidy"/"stop"/"resume"/"home"/"dance"/"upright"/"jaw_open"/"jaw_close"/"wrist_spin", "tool": "screwdriver"/"cutter"/"tool3"/null, "text": "heard words", "ts"}` |
+| `voice/intent` | D | on event | `{"intent": "fetch"/"tidy"/"stop"/"resume"/"home"/"dance"/"upright"/"jaw_open"/"jaw_close"/"wrist_spin", "tool": "screwdriver"/"cutter"/"tool3"/"pencil"/"lip_balm"/"forceps"/null, "text": "heard words", "ts"}` |
 | `vision/tools` | C | 5 Hz | `{"tools": [{"id", "x_mm", "y_mm", "z_mm", "yaw_deg", "conf"}], "ts"}`, only tools on the mat, not in holders |
 | `vision/hand` | C | 10 Hz | `{"present": bool, "zone": "work"/"handover"/null, "dist_mm": number/null, "source": "depth"/"thermal"/"both", "ts"}` |
 | `cam/overhead` | C (Pi) | 5 Hz | `{"jpg": base64 JPEG, "w", "h", "ts"}`: the RealSense colour frame the tools code uses, `ts` = capture time. For the Mac's tool detector (`vision/mac/`) |
 | `cam/gripper` | C (Pi) | 5 Hz | `{"jpg", "w", "h", "ts"}` as `cam/overhead`, from the gripper (wrist) camera |
-| `vision/detections` | Mac detector (`vision/mac/`) | per overhead frame | `{"frame_ts", "boxes": [{"id": "screwdriver"/"cutter"/"tool3", "conf", "x0", "y0", "x1", "y1"}], "ts"}`: boxes in the pixels of the `cam/overhead` frame with that `ts`. Only C's tools code reads it: it measures each tool inside its box and publishes `vision/tools`; boxes older than 1 s count as none |
-| `gripper/seen` | Mac detector (`vision/mac/`) | 5 Hz | `{"tool": "screwdriver"/"cutter"/"tool3"/null, "conf", "ts"}`: what the gripper camera sees between the jaws |
+| `vision/detections` | Mac detector (`vision/mac/`) | per overhead frame | `{"frame_ts", "boxes": [{"id": "screwdriver"/"cutter"/"tool3"/"pencil"/"lip_balm"/"forceps", "conf", "x0", "y0", "x1", "y1"}], "ts"}`: boxes in the pixels of the `cam/overhead` frame with that `ts`. Only C's tools code reads it: it measures each tool inside its box and publishes `vision/tools`; boxes older than 1 s count as none |
+| `gripper/seen` | Mac detector (`vision/mac/`) | 5 Hz | `{"tool": "screwdriver"/"cutter"/"tool3"/"pencil"/"lip_balm"/"forceps"/null, "conf", "ts"}`: what the gripper camera sees between the jaws |
 | `gripper/state` | B | 20 Hz | `{"pos_pct", "load_pct", "holding": bool, "tug": bool, "ts"}` |
 | `gripper/cmd` | E | on event | `{"action": "open"/"close_gentle"/"release_on_tug", "limit_pct": number}` |
 | `arm/cmd` | E | on event | `{"action": "home"/"pick_from_holder"/"go_handover"/"pick_at"/"place_in_holder"/"dance"/"upright"/"jaw_open"/"jaw_close"/"wrist_spin", "tool", "x_mm", "y_mm", "z_mm", "yaw_deg", "speed": "slow"/"normal"}`. No holders (Sat 5 Dec): `pick_from_holder` is unused, and `place_in_holder` means "put the tool you hold down at the drop spot" (no position in the message; the arm knows the spot as a taught pose). `dance` (A15): the arm plays its dance (about 30–40 s at normal speed: up to `upright`, small moves, back home); it obeys `safety/state` like every move. `upright` (stop box UPRIGHT): straight up and stays there until `home` or another action. `jaw_open` / `jaw_close`: the jaws only. `wrist_spin`: the wrist turn (motor 7) end to end and back (from home it lifts to `upright` first). For trying the arm from the stop box menu; the orchestrator passes the intent of the same name straight through |
@@ -57,8 +57,13 @@ Send the measured numbers to E; E commits them. The orchestrator reads `drop_spo
 
 ## Tools
 
-| ID | Tool | Handle tape |
+Up to 6 items, one of each. No tape since Sat 5 Dec: the Mac's detector (`vision/mac/`) names them from reference photos. The ids stay as they were so voice, gripper and tests keep working.
+
+| ID | Item | Said as |
 |---|---|---|
-| `screwdriver` | Precision screwdriver | red |
-| `cutter` | KNIPEX flush cutter | blue |
-| `tool3` | Needle-nose pliers if the arm can carry them, else a second screwdriver | green |
+| `screwdriver` | Precision screwdriver | screwdriver |
+| `cutter` | KNIPEX flush cutter | cutter, KNIPEX |
+| `tool3` | Needle-nose pliers | pliers |
+| `pencil` | Pencil | pencil |
+| `lip_balm` | Lip balm | lip balm |
+| `forceps` | Forceps | forceps |

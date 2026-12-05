@@ -49,25 +49,37 @@ uv pip install --python .venv/bin/python opencv-python paho-mqtt ultralytics
 Teach the names: put ONE tool on the mat (or in the jaws for `--cam gripper`), then
 
 ```bash
-.venv/bin/python detector_node.py teach cutter                 # also screwdriver, tool3
+.venv/bin/python detector_node.py teach cutter                 # also screwdriver, tool3 (needle-nose pliers), pencil, lip_balm, forceps
 .venv/bin/python detector_node.py teach cutter --cam gripper   # cutter between the jaws
 .venv/bin/python detector_node.py teach empty --cam gripper    # nothing between the jaws
 ```
 
-5 to 10 photos per tool, moving it a little each time. Photos go to `refs/` (committed). Teach the cutter AND the
+Up to 6 items, one of each (the ids in `common/topics.md`); each box gets the nearest name, and only the best box per name is sent. 5 to 10 photos per tool, moving it a little each time. Photos go to `refs/` (committed). Teach the cutter AND the
 pliers: they look alike, and each box takes the nearest match.
 
 Test without the Pi: `.venv/bin/python fake_cam.py out/overhead.jpg` publishes a picture as `cam/overhead` and
 prints what comes back. One picture, no broker: `detector_node.py --image pic.jpg`.
 
-## Test results (Sat 22:30, live frame from the Pi, Mac M3 Pro)
+## Test results
 
-| Model | Time per frame | Pliers found | False boxes |
+Sat 22:30, first live frame from the Pi, Mac M3 Pro (only the KNIPEX was on the mat):
+
+| Model | Time per frame | KNIPEX found | False boxes |
 |---|---|---|---|
 | YOLO-World v2 small (used) | 20 ms | yes, but named "scissors" (0.45) | none |
 | YOLO-World v2 large | 41 ms | weak (0.06) | none |
-| Grounding DINO tiny | 1,200 ms | yes, "pliers" (0.43) | 3 to 4 off the mat |
+| Grounding DINO tiny | 1,200 ms | yes, as "pliers" (0.43) | 3 to 4 off the mat |
 
-Naming with 1 reference photo of the pliers: 0.88 for the pliers seen by the other camera, 0.73 for a clamp,
-0.79 for a cutter-like tool (threshold 0.80). Through the broker with `fake_cam.py`: 39 of 39 frames answered,
-70 ms average frame to answer, pliers named `tool3`. Not yet tested: the screwdriver and the cutter on the mat.
+Sat 23:00, all six items on the mat (frame from the Pi's `--view`, overhead panel 480x360):
+- YOLO-World boxes all six (scores 0.20 to 0.64), with no box on the green 3D-printed piece. Its own names are
+  wrong ("scissors", "pen"), so names come from `refs/`.
+- One reference photo each (`refs/overhead/*/2259_view.jpg`, cut from that frame): all six named right, 47 ms per frame.
+- Turned items: each reference is compared at 8 turns (45 deg apart). The same crops turned by 20 to 340 deg: 48/48 right
+  (0.92 to 0.97). With 1 photo and no turns it was 15/30.
+- The table camera (another angle, not used) names only 4 of 6 from overhead photos, so photos only work for the camera
+  they came from.
+- Through the broker with `fake_cam.py`: 39 of 39 frames answered, 70 ms average frame to answer.
+
+To do: teach 5 to 10 photos per item from the live `cam/overhead` (the 1-photo refs come from the small, annotated
+`--view` picture), then check a fresh layout. The pencil, lip balm and forceps are thin: check the arm's grip on them
+(the arm node calls a close below 0.20 "nothing in the jaws").
