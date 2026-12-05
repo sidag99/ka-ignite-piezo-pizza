@@ -4,7 +4,7 @@ Owner: KD (GitHub `phoenix-kd`). Workstream C only; follow the root `CLAUDE.md` 
 
 ## Pi setup (as of Sat 15:30)
 
-- Raspberry Pi 5, 8 GB, Raspberry Pi OS Trixie 64-bit, user `piezo`. Currently on Wi-Fi at 192.168.10.30; contract wants Ethernet at `.11` (Mac broker at `.10`).
+- Raspberry Pi 5, 8 GB, Raspberry Pi OS Trixie 64-bit, user `piezo`. Ethernet 192.168.10.29 (use this for SSH/VNC; traffic to the Mac goes over it), Wi-Fi 192.168.10.30 as a spare. Mac broker 192.168.10.27.
 - Python venv: `~/vision-venv` (created with `--system-site-packages`). `~/vision` is a symlink to `~/ka-ignite-piezo-pizza/vision`.
 - librealsense built from source with `-DFORCE_RSUSB_BACKEND=ON`, Python bindings copied into the venv. `rs-enumerate-devices` works.
 - RealSense D435F (serial 327122071982, FW 5.15.0.2) runs at USB 2.1 because of the cable; 640x480 @ 15 fps depth + colour works. Swap to a USB 3 cable when one is found.
