@@ -27,6 +27,8 @@ ap.add_argument("--snap", help="save an annotated picture here every second")
 ap.add_argument("--view", help="write a live annotated picture here ~10 times a second (e.g. /dev/shm/vision_view.jpg; watch it with viewer.py)")
 ap.add_argument("--hand-hz", type=float, default=19, help="vision/hand rate (contract >= 10; 30 = every frame, runs the Pi hot)")
 ap.add_argument("--remote", action="store_true", help="cameras from the Pi's cam_server.py over MQTT (on the Mac; see mac/ALL_ON_MAC.md)")
+ap.add_argument("--tools", choices=["mac", "hsv"], default="mac",
+                help="mac: names and boxes from the Mac's detector (vision/detections, mac/detector_node.py); hsv: tape colours")
 ap.add_argument("--no-tools", action="store_true")
 ap.add_argument("--no-hands", action="store_true")
 ap.add_argument("--no-side", action="store_true", help="don't use the side camera")
@@ -46,8 +48,9 @@ else:
 print(cam.info(), flush=True)
 tools = hands = None
 if not args.no_tools:
-    from tools import ToolFinder
-    tools = ToolFinder(cam)
+    from tools import ToolFinder, Detections
+    tools = ToolFinder(cam, Detections(args.host, args.port) if args.tools == "mac" else None)
+    print(f"tools: {args.tools} mode", flush=True)
 if not args.no_hands:
     from hands import HandFinder
     hands = HandFinder(cam, side=not args.no_side, thermal=not args.no_thermal, side_hz=HAND_HZ,
