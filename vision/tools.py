@@ -84,7 +84,7 @@ mat_mask = np.zeros(base.shape, np.uint8); cv2.fillPoly(mat_mask, [np.int32(mat_
 vv, uu = np.nonzero((mat_mask > 0) & np.isfinite(base)); vv, uu = vv[::7], uu[::7]
 P = deproject(uu, vv, base[vv, uu])
 for _ in range(2):
-    c0 = P.mean(axis=0); n = np.linalg.svd(P - c0)[2][2]; n = n if n[2] < 0 else -n   # normal points up, towards the camera
+    c0 = P.mean(axis=0); n = np.linalg.svd(P - c0, full_matrices=False)[2][2]; n = n if n[2] < 0 else -n   # normal points up, towards the camera
     resid = (P - c0) @ n
     P = P[np.abs(resid) < 10]
 plane_n, plane_c = n, c0
