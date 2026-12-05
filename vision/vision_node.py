@@ -55,10 +55,28 @@ def send(topic, payload):
     else: print(topic, msg, flush=True)
 
 
+# Watchdog: if the loop gets no frame for WATCHDOG_S (a hung camera driver after an unplug can block for ~17 s),
+# end the process at once. Publishing has already stopped by then; this just makes the exit fast and clear.
+WATCHDOG_S = 1.5
+last_frame = [time.time()]
+
+
+def watchdog():
+    import os, sys
+    while True:
+        time.sleep(0.2)
+        if time.time() - last_frame[0] > WATCHDOG_S:
+            print(f"watchdog: no camera frame for {WATCHDOG_S} s, exiting", file=sys.stderr, flush=True)
+            os._exit(2)
+
+
+import threading
+threading.Thread(target=watchdog, daemon=True).start()
 next_tools = next_hand = next_snap = 0.0
 try:
     while True:
         col, dep = cam.frames()                             # raises if the RealSense stops -> exit
+        last_frame[0] = time.time()
         now = time.time()
         draw = col.copy() if (args.show or args.snap) else None
         hand_ran = False
@@ -77,6 +95,9 @@ try:
             cv2.imshow("vision", draw)
             if cv2.waitKey(1) & 0xFF in (ord('q'), 27): break
 finally:
-    cam.stop()
+    try:
+        cam.stop()
+    except RuntimeError:
+        pass                                                # camera already gone (unplugged); keep the real error
     if pub: pub.loop_stop(); pub.disconnect()
     cv2.destroyAllWindows()
