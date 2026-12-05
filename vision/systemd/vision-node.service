@@ -1,0 +1,20 @@
+# Vision node (C) as a systemd user service on the Pi: starts at boot, restarts 2 s after any exit
+# (a camera unplugged -> fail-safe exit -> it comes back once the camera is plugged in again).
+# Install:  cp systemd/vision-node.service ~/.config/systemd/user/ && systemctl --user daemon-reload
+#           systemctl --user enable --now vision-node
+# Arguments come from vision/node.env (VISION_ARGS). Stop it before running calibrate*.py or tests:
+#           systemctl --user stop vision-node
+[Unit]
+Description=Piezo Pizza vision node (C): vision/tools + vision/hand
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+WorkingDirectory=%h/ka-ignite-piezo-pizza/vision
+EnvironmentFile=%h/ka-ignite-piezo-pizza/vision/node.env
+ExecStart=%h/vision-venv/bin/python -u vision_node.py $VISION_ARGS
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=default.target
