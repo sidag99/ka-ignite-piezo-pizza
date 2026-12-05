@@ -248,4 +248,6 @@ Things to know:
 
 **Done when:** the dance runs 5 times in a row, and pressing STOP halfway stops it at once.
 
+**Status (Sat 5 Dec 20:05):** built without taught poses: from straight up (facing forward), 17 keyframes move several joints at once and are sent on the beat so it flows (sway, snake wave, nod-and-clap, spin, a pose; ~8 s). Starts only from home; E refuses it while the arm holds a tool. Ran once on the real arm. Still to do: 5 in a row, STOP halfway. Details: `DANCE_KEYS` in `arm/arm_node.py`.
+
 - [ ] A15 done

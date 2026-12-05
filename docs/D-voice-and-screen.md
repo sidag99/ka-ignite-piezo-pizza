@@ -117,6 +117,8 @@ No match → send nothing and say "Sorry, which tool?".
 
 **Done when:** moving the arm makes the picture on the laptop move with it.
 
+**Status (Sat 5 Dec 20:05):** done on the status screen itself: "The arm, live" draws the arm in 3D from `arm/joints` (sent by `arm/arm_node.py` at 10 Hz). Station's page stays on the Mac only: opened to the network it could move the arm past the stop box. Not yet seen on the Pi's screen.
+
 - [ ] D10 done
 
 **Extra if time:** local speech-to-text (whisper.cpp) so voice works without internet.

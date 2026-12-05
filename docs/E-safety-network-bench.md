@@ -35,6 +35,8 @@ If you fall behind, drop D8 (status screen) first, then D9: the keyboard works f
 
 **Done when:** everyone's laptop, the Mac and the Pi are on `piezo-pizza`.
 
+**As set up (Sat 5 Dec):** Wi-Fi `Piezo`; the Mac (broker) is **192.168.10.27**, the Pi .30, the stop box .76 (table in `common/topics.md`). Reserve them in the router.
+
 - [ ] E1 done
 
 ### E2 · Message broker on the Mac
@@ -139,6 +141,8 @@ Buttons need no resistors: turn on the Pico's internal pull-up (`Pin(14, Pin.IN,
 
 **Done when:** with fake messages, the steps run in the right order.
 
+**Status (Sat 5 Dec):** written in `orchestrator/orchestrator.py` for the no-holder plan; needs `gripper/state` (`--no-gripper` for bench tests); gives up a hand-over after 60 s. Waits for A11 `pick_at` and B's gripper node. `orchestrator/rehearse.py` runs the whole demo with fake parts. Home and dance work on the real arm.
+
 - [ ] E8 done
 
 ### E9 · Run G1
@@ -164,6 +168,8 @@ Buttons need no resistors: turn on the Pico's internal pull-up (`Pin(14, Pin.IN,
 **Do:** when C sees a tool on the mat and no hand for 2 seconds (or someone says "tidy up"): arm `pick_at` the tool's position → `place_in_holder` → `home`. If the grab fails twice, say "I couldn't pick up the cutter, please put it back." After STOP and RESUME, the arm goes home first, then continues.
 
 **Done when:** a tool dropped on the mat goes back 4 times out of 5.
+
+**Status (Sat 5 Dec):** tidy on request is written; off until `common/drop_spot.json` is measured, and needs A12 at the drop spot. The automatic tidy is not built.
 
 - [ ] E11 done
 

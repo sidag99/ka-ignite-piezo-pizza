@@ -9,7 +9,7 @@ Runs on the laptop (voice) and on the Pi's 7" display (status screen, served fro
 | `speech.py` | D2, D7 | ElevenLabs speech-to-text / text-to-speech, laptop voice as fallback, TTS cache |
 | `check_elevenlabs.py` | D2, D3 | Record 3 s → text; say "Here's the screwdriver" |
 | `voice_app.py` | D4, D6, D7 | Push-to-talk (tap SPACE to start/stop), keys 1/2/3/T/S/R/H, publishes `voice/intent`, speaks `ui/say` |
-| `dashboard/index.html` | D8 | Status screen: safety, hand, heard + command, tools on the mat, arm, gripper, robot says |
+| `dashboard/index.html` | D8, D10 | Status screen: safety, hand, heard + command, tools on the mat, the arm live in 3D (`arm/joints`), arm, gripper, robot says |
 
 ## Setup
 
