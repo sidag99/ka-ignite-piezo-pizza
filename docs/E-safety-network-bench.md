@@ -6,7 +6,7 @@ Dec 4, 2026 · @Siddharth Agarwal
 
 You're the glue and the brakes. You set up the network everyone needs first, build the stop button, write the safety code that can always stop the arm, set up the bench, and write the "brain" that runs the demo steps in order. You also run the team meetings at each gate.
 
-**Your parts:** Cudy router, switched power strip, the Pico, the small LED screen, 5 push buttons, building supplies (more from the venue), cables, powered USB hubs, ESD mat, the demo tools (check we have them: screwdriver set, flush cutter, pliers, wire stripper). You also need a **micro-USB cable** for the Pico (get one at the help desk).
+**Your parts:** Cudy router, switched power strip, the Pico, the small OLED screen (Joy-IT SBC-OLED01 V2), 5 push buttons, building supplies (more from the venue), cables, powered USB hubs, ESD mat, the demo tools (check we have them: screwdriver set, flush cutter, pliers, wire stripper). You also need a **micro-USB cable** for the Pico (get one at the help desk).
 
 **Your folders:** `safety/`, `orchestrator/`, and the shared `common/` (only you change it).
 
@@ -69,12 +69,43 @@ If you fall behind, drop D8 (status screen) first, then D9: the keyboard works f
 
 **Do:**
 
-1. Design a small box with five button holes and a window for the OLED; send the file to B to print. Also a big red cap (about 30 mm) that sits over a small push button = STOP, a smaller green cap = RESUME, and three plain caps = SELECT, GO and HOME. Keep STOP clearly the biggest.
+**What the buttons do:**
+
+| Button | Cap | What it does | Message sent |
+| --- | --- | --- | --- |
+| STOP | Big red, about 30 mm | Stops the arm. Stays on until RESUME is pressed. | `safety/estop` "pressed", 5 times a second |
+| RESUME | Green | Clears STOP. Nothing moves until a new command. | `safety/estop` "released" |
+| SELECT | Plain | Steps the screen through screwdriver → cutter → tool 3 → tidy → dance. Moves nothing. | none |
+| GO | Plain | Runs what the screen shows. Does nothing while STOP is on. | `voice/intent` (same as D's keyboard keys) |
+| HOME | Plain | Ends the current job and sends the arm home. Not a safety stop. | `voice/intent` home |
+
+STOP and RESUME go to the safety code; SELECT, GO and HOME go through the brain, so they can never override a STOP. E adds `home` and `dance` to `common/topics.md`. Build STOP and RESUME first: the box must work as a stop box even if the rest isn't done.
+
+**Wiring (Pico 2 W):**
+
+| Part | Part pin | Pico pin (GP) | Physical pin |
+| --- | --- | --- | --- |
+| STOP button | one leg / other leg | GP14 / GND | 19 / 18 |
+| RESUME button | one leg / other leg | GP15 / GND | 20 / 18 |
+| SELECT button | one leg / other leg | GP16 / GND | 21 / 23 |
+| GO button | one leg / other leg | GP17 / GND | 22 / 23 |
+| HOME button | one leg / other leg | GP18 / GND | 24 / 23 |
+| Screen (Joy-IT SBC-OLED01 V2) | SDA | GP4 | 6 |
+| Screen | SCL | GP5 | 7 |
+| Screen | VCC | 3V3(OUT) | 36 |
+| Screen | GND | GND | 38 |
+
+Buttons need no resistors: turn on the Pico's internal pull-up (`Pin(14, Pin.IN, Pin.PULL_UP)`); a pressed button reads 0. GND pins can be shared (run one GND wire along the stripboard). For the screen, go by the labels printed on its board, not the pin order.
+
+**Steps:**
+
+1. Design a small box with five button holes and a window for the screen; send the file to B to print. Print the caps too: STOP clearly the biggest.
 2. Solder all five buttons onto a piece of stripboard with a wire to each leg. Cover the joints with heat-shrink.
-3. Wire to the Pico 2 W with jumper wires: STOP button between GP14 and GND, RESUME between GP15 and GND, SELECT GP16, GO GP17, HOME GP18 (each to GND, internal pull-up on). Screen (Joy-IT SBC-OLED01 V2: 0.96" OLED, 128×64, SSD1306 chip, I2C): SDA → GP4, SCL → GP5, VCC → 3V3(OUT), GND → GND. Go by the labels printed on the board, not the pin order. In MicroPython install the driver (mpremote mip install ssd1306), then I2C(0, sda=Pin(4), scl=Pin(5)) and SSD1306\_I2C(128, 64, i2c); i2c.scan() should print \[60\] (address 0x3C). Layout: RUN or STOP at 3× size on top (draw each pixel of the 8×8 font as a 3×3 block), "> CUTTER" below in the normal font (16 characters fit), and a small last line such as "GO sent" or "press RESUME".
+3. Wire everything to the Pico as in the table, with jumper wires.
 4. Power the Pico with the micro-USB cable from a USB hub or power bank.
-5. Program it (MicroPython): join `piezo-pizza`, send `safety/estop` 5 times a second. Pressing STOP keeps sending "pressed" until RESUME is pressed. The screen shows RUN or STOP in big letters. SELECT steps through screwdriver → cutter → tool 3 → tidy → dance and shows the choice on the screen; GO sends that choice on voice/intent (the same messages as D's keyboard keys); HOME sends voice/intent home (ends the current job, not a safety stop). Add home and dance to common/topics.md. STOP and RESUME go to the safety code; the other three go through the brain, so they can never override a STOP, and GO does nothing while STOP is on. Build STOP and RESUME first. Check our Pico is a Pico W (it has Wi-Fi; "W" is printed on the board). If it's a plain Pico, plug it into the Mac by USB and send the same messages over USB serial instead.
-6. Hot-glue everything inside the box.
+5. Check the screen (MicroPython): install the driver (`mpremote mip install ssd1306`), then `i2c = I2C(0, sda=Pin(4), scl=Pin(5))` and `oled = SSD1306_I2C(128, 64, i2c)`. `i2c.scan()` should print `[60]` (address 0x3C). Screen layout (128×64): RUN or STOP at 3× size on top (draw each pixel of the 8×8 font as a 3×3 block), "> CUTTER" below in the normal font (16 characters fit), and a small last line such as "GO sent" or "press RESUME".
+6. Program it (MicroPython): join `piezo-pizza` and send the messages in the button table. **Debounce:** after a press, ignore that button for about 50 ms, and act on the press, not while it's held, or one SELECT press can skip two choices. Check our Pico is a Pico W ("W" is printed on the board). If it's a plain Pico, plug it into the Mac by USB and send the same messages over USB serial instead.
+7. Hot-glue everything inside the box.
 
 **Done when:** 20 presses in a row each show up correctly, and SELECT + GO fetches each tool, tidies and starts the dance.
 
