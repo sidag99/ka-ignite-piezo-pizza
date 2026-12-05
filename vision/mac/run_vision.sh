@@ -50,7 +50,10 @@ case "${1:-start}" in
         loop "$VISION" /tmp/mac-vision-node.log \
             "$VISION/.venv-hands/bin/python" -u vision_node.py --remote --host localhost --hand-hz 30 --tools mac \
             --view /tmp/vision_view.jpg
-        loop "$MAC" /tmp/mac-detector.log "$MAC/.venv/bin/python" -u detector_node.py --host localhost
+        # Offline: the models are already cached; without this the start-up "check for a newer model" call to
+        # Hugging Face can fail (venue Wi-Fi, no internet) and the detector exits before it loads anything.
+        loop "$MAC" /tmp/mac-detector.log env HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 \
+            "$MAC/.venv/bin/python" -u detector_node.py --host localhost
         echo "started: hands + tools (/tmp/mac-vision-node.log), detector (/tmp/mac-detector.log)"
         echo "check:   $0 status" ;;
     *)
