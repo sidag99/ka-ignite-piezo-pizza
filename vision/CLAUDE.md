@@ -23,6 +23,8 @@ Owner: KD (GitHub `phoenix-kd`). Workstream C only; follow the root `CLAUDE.md` 
 - `systemctl --user enable --now vision-node` / `disable --now` / `restart` / `status`; log `/tmp/vision-node.log`. Args in `vision/node.env`.
 - While it runs it owns the RealSense, webcam and thermal: stop it before running `calibrate*.py`, `thermal_readout.py` or `vision_node.py --dry`.
 
+- Live view on VNC: the service runs with `--view /dev/shm/vision_view.jpg` (2x2: overhead, webcam, thermal, status; ~10 Hz; hand rate 25 Hz with it on). Open it from a desktop terminal: `cd ~/vision && ~/vision-venv/bin/python viewer.py` (over SSH prefix `WAYLAND_DISPLAY=wayland-0 XDG_RUNTIME_DIR=/run/user/1000 DISPLAY=:0 QT_QPA_PLATFORM=xcb`). The gripper cam is not in the view (not part of vision; B may use it).
+
 ## Auto-sync (git)
 
 `vision/autosync.sh` runs every minute (systemd user timer `vision-autosync.timer` on the Pi): commits anything changed under `vision/` as "vision: auto-sync …", pulls teammates' commits with rebase, pushes to `main`. It never stages files outside `vision/`. It skips while a rebase/merge is in progress or off `main`; on a conflict it aborts and logs.

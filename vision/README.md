@@ -13,6 +13,7 @@ Tasks: C1–C9 in the build plan. Code against `common/topics.md`; test alone wi
 | `calibrate.py` | C7 | `python calibrate.py <W_mm> <H_mm>` (marker 0→1 and 0→3, centre to centre) → `calib.json` |
 | `vision_node.py` | C8, C10, C11 | **The one to run.** Owns the RealSense (30 fps), table webcam and thermal camera, publishes `vision/tools` (5 Hz) and `vision/hand` (every frame, ~29 Hz). Exits when any camera stops (fail-safe): `python vision_node.py --host 192.168.10.27`. Debug: `--dry --show` (VNC) or `--dry --snap out.jpg`; parts off: `--no-tools`, `--no-hands`, `--no-side`, `--no-thermal` |
 | `systemd/vision-node.service`, `node.env` | C11 | Runs the node at boot and restarts it 2 s after any exit. `systemctl --user enable --now vision-node`; args in `node.env`; log `/tmp/vision-node.log` |
+| `viewer.py` | — | Live view for the VNC desktop: overhead + table webcam (annotated), thermal, hand status, from the running node's `--view /dev/shm/vision_view.jpg` (~10 Hz). Opens no camera. `python viewer.py`, q closes |
 | `calibrate_side.py` | C6 | Table webcam -> mat frame from the marker corners (`calib_side.json`, check picture `calib_side_check.jpg`). Re-run if the webcam moves |
 | `calibrate_thermal.py` | C6 | Thermal (32x24) -> webcam pixels from a 45 s hand wave (`calib_thermal.json`). Refuses to save a run that covers too little of the picture |
 | `thermal_readout.py` | C6 | Live thermal max temperature and warm-blob position, for aiming the thermal camera |
