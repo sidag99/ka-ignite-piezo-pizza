@@ -10,6 +10,7 @@ import json, os
 import numpy as np, cv2, pyrealsense2 as rs
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+FPS = 30          # 640x480 depth + colour at 30 fps works even on the USB 2 cable (tested Sat 20:30)
 
 
 def load_common(name):
@@ -27,14 +28,14 @@ class Overhead:
         self.H = np.array(calib["H"], dtype=np.float64)
         self.W, self.Hm = calib["W_mm"], calib["H_mm"]
         self.p = rs.pipeline(); cfg = rs.config()
-        cfg.enable_stream(rs.stream.depth, 640, 480, rs.format.z16, 15)
-        cfg.enable_stream(rs.stream.color, 640, 480, rs.format.bgr8, 15)
+        cfg.enable_stream(rs.stream.depth, 640, 480, rs.format.z16, FPS)
+        cfg.enable_stream(rs.stream.color, 640, 480, rs.format.bgr8, FPS)
         prof = self.p.start(cfg)
         self.scale = prof.get_device().first_depth_sensor().get_depth_scale() * 1000.0   # depth units -> mm
         i = prof.get_stream(rs.stream.color).as_video_stream_profile().get_intrinsics()
         self.cx, self.cy, self.fx, self.fy = i.ppx, i.ppy, i.fx, i.fy
         self.align = rs.align(rs.stream.color)
-        for _ in range(15): self.frames()
+        for _ in range(FPS): self.frames()
         self.base = np.median(np.stack([self.frames()[1] for _ in range(15)]), axis=0)   # start-up depth, mm (0 = none)
         self._fit_plane()
         uu, vv = np.meshgrid(np.arange(640, dtype=np.float32), np.arange(480, dtype=np.float32))

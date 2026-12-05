@@ -37,6 +37,7 @@ WARM_ABOVE_C = 4.0        # warm = this much above the thermal frame median (a h
 WARM_PAD_PX = 30          # thermal is ~1 thermal px (~24 webcam px) off; widen the webcam hand box by this
 THERMAL_MAX_AGE_S = 1.5
 SIDE_MAX_AGE_S = 0.5
+MP_MAX_AGE_S = 0.5         # overhead MediaPipe result older than this -> stop (fail-safe)
 MP_MARGIN_MM = 60         # MediaPipe hand counts if a landmark lands on the mat + this margin
 MODEL = os.path.join(HERE, "models", "hand_landmarker.task")
 SIDE_CAM = "/dev/v4l/by-path/platform-xhci-hcd.0-usb-0:2:1.0-video-index0"   # table/side webcam (see CLAUDE.md)
@@ -136,6 +137,8 @@ class HandFinder:
         self.lm = _landmarker()
         self.t0 = time.time()
         self.detail = {}
+        self._mp_job, self._mp_res, self._mp_last_t = None, None, None
+        threading.Thread(target=self._mp_loop, daemon=True).start()
         self.side = SideCam(cam.W, cam.Hm) if side else None
         self.thermal = Thermal() if (thermal and self.side) else None   # thermal is checked against webcam hands
         # half-resolution grids for the depth rule
@@ -197,20 +200,40 @@ class HandFinder:
                 draw[ys * self.s, xs * self.s] = (0, 0, 255) if at_edge else (255, 128, 0)
         return hands, others
 
+    def _mp_loop(self):
+        """Overhead MediaPipe in its own thread, always on the newest frame find() handed over."""
+        while True:
+            job = self._mp_job
+            if job is None or job[2] == self._mp_last_t:
+                time.sleep(0.003); continue
+            col, dep, t_ms, at = job
+            self._mp_last_t = t_ms
+            r = self.lm.detect_for_video(mp.Image(image_format=mp.ImageFormat.SRGB, data=cv2.cvtColor(col, cv2.COLOR_BGR2RGB)), t_ms)
+            hands, pix = [], []
+            for lms in r.hand_landmarks:
+                u = np.clip(np.array([p.x for p in lms]) * 640, 0, 639); v = np.clip(np.array([p.y for p in lms]) * 480, 0, 479)
+                z = dep[v.astype(int), u.astype(int)].astype(np.float64)
+                z[z <= 0] = np.median(z[z > 0]) if np.any(z > 0) else self.cam.z_mat
+                xy = self._mat_xy(u, v, z)
+                m = MP_MARGIN_MM
+                ok = (xy[:, 0] > -m) & (xy[:, 0] < self.cam.W + m) & (xy[:, 1] > -m) & (xy[:, 1] < self.cam.Hm + m)
+                if np.any(ok):
+                    hands.append(xy[ok]); pix.append(np.c_[u, v])
+            self._mp_res = (hands, pix, at)
+
     def _mp_hands(self, col, dep, t_ms, draw):
-        r = self.lm.detect_for_video(mp.Image(image_format=mp.ImageFormat.SRGB, data=cv2.cvtColor(col, cv2.COLOR_BGR2RGB)), t_ms)
-        hands = []
-        for lms in r.hand_landmarks:
-            u = np.clip(np.array([p.x for p in lms]) * 640, 0, 639); v = np.clip(np.array([p.y for p in lms]) * 480, 0, 479)
-            z = dep[v.astype(int), u.astype(int)].astype(np.float64)
-            z[z <= 0] = np.median(z[z > 0]) if np.any(z > 0) else self.cam.z_mat
-            xy = self._mat_xy(u, v, z)
-            m = MP_MARGIN_MM
-            ok = (xy[:, 0] > -m) & (xy[:, 0] < self.cam.W + m) & (xy[:, 1] > -m) & (xy[:, 1] < self.cam.Hm + m)
-            if np.any(ok):
-                hands.append(xy[ok])
-                if draw is not None:
-                    for a, b in zip(u, v): cv2.circle(draw, (int(a), int(b)), 3, (0, 255, 0), -1)
+        """Hand the frame to the MediaPipe thread; return its newest result (at most a frame or two old)."""
+        self._mp_job = (col, dep, t_ms, time.time())
+        res = self._mp_res
+        if res is None:
+            if time.time() - self.t0 > 5: raise RuntimeError("overhead MediaPipe gives no results")
+            return []
+        hands, pix, at = res
+        if time.time() - at > MP_MAX_AGE_S:
+            raise RuntimeError("overhead MediaPipe stalled")
+        if draw is not None:
+            for uv in pix:
+                for a, b in uv: cv2.circle(draw, (int(a), int(b)), 3, (0, 255, 0), -1)
         return hands
 
     def _in_spot(self, pts):
