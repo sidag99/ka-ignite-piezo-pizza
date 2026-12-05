@@ -43,8 +43,17 @@ Owner: KD (GitHub `phoenix-kd`). Workstream C only; follow the root `CLAUDE.md` 
 ## Open items
 
 - Hand-over spot position in the mat frame (from E or measure it) for `vision/hand` zone logic.
-- `common/holders.json` is filled by E (E5); `tools.py` reads it and skips tools within 40 mm of their holder.
+- No holders since Sat 5 Dec (`common/holders.json` unused); `tools.py` reports every taped tool on the mat.
 - Fixed IPs / Ethernet with E before G2.
 - MediaPipe 1.3.0 installs and runs on Python 3.13 (Trixie).
 - One process must own the RealSense: run `vision_node.py`, not separate tools/hands scripts.
 - `dist_mm` in vision/hand = mat distance from the closest hand point to the arm base (null until `common/arm_base.json` is set); not defined in the contract, nobody reads it yet.
+
+## Current work (Sat 18:45): fusing RealSense + table webcam + thermal for hand detection
+
+- Hand test 1 (RealSense only): hand over the mat detected within ~0.1 s, zone `work`; hand off the mat and the robot arm reaching over the mat correctly NOT counted; no false hand on the empty mat. The user reached in across the 0→3 (top) edge, so the depth person-edge rule (0→1 edge) is still unproven; MediaPipe made the detections. Do not add the 0→3 edge: the robot arm crosses it near marker 3.
+- `vision_node.py --dry` prints `hand detail` (which detector fired) after each vision/hand message.
+- Table webcam + thermal now sit together on a stand near marker 0 (person's side, "in front of the arm"), looking across the mat at the arm. Webcam sees markers 0 and 2 only (and background people: restrict to the mat). Thermal reads 18–24 °C with no hand.
+- `calibrate_side.py` (written, not run yet): RealSense maps all 4 markers' corners to mat mm (`marker_corners.json`), then the webcam's homography is fitted from the corners of the markers it sees (2 are enough) -> `calib_side.json` + `calib_side_check.jpg`. First run failed because someone covered markers 0 and 3 in the RealSense view; re-run with the mat clear.
+- Next: (1) run `calibrate_side.py`; (2) align thermal (32x24) to the webcam with a hand-wave test; (3) in `hands.py`, use webcam MediaPipe over the mat (via calib_side.json) + thermal warm (> 30 °C) as extra sources, thermal also tells a hand from the gripper at the hand-over spot; (4) hand-over spot from `common/handover_spot.json` or from the arm's `handover` pose once `common/arm_base.json` (A7) exists.
+- Before arm integration: A7 `arm_base.json` (A can use markers 2 and 3, which the arm reaches more easily, plus H = 400 mm), `handover_spot.json` (E), green tape on the pliers (`tool3`).
