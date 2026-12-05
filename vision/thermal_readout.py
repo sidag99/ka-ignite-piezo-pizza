@@ -23,6 +23,7 @@ while time.time() - t0 < SECONDS:
         continue
     t = np.array(f, np.float32).reshape(24, 32)
     med = float(np.median(t)); thr = med + WARM_ABOVE_C
+    if not 0 < med < 45: continue                 # corrupt frame (seen at start-up: median -17 C)
     m = (t > thr).astype(np.uint8)
     n, lab, st, _ = cv2.connectedComponentsWithStats(m)
     line = f"{time.time() - t0:5.1f}s  max {t.max():4.1f} C  median {med:4.1f} C"

@@ -61,6 +61,7 @@ print(f"webcam frames {len(cams)}, with one hand on the mat {sum(len(c[1]) == 1 
 
 
 def blob(f):
+    if not 0 < float(np.median(f)) < 45: return None   # corrupt frame
     thr = float(np.median(f)) + WARM_ABOVE_C
     m = (f > thr).astype(np.uint8)
     n, lab, st, _ = cv2.connectedComponentsWithStats(m)
