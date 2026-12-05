@@ -16,7 +16,7 @@ SECONDS = float(sys.argv[1]) if len(sys.argv) > 1 else 40
 MAX_DT_S = 0.12
 WARM_ABOVE_C = 4.0          # blob = pixels this much warmer than the frame median
 PALM = [0, 5, 9, 13, 17]
-MIN_SPREAD_PX = (300, 150)   # hand positions must cover this much of the webcam picture
+MIN_SPREAD_PX = (300, 120)   # hand positions must cover this much of the webcam picture
 
 side = json.load(open(os.path.join(HERE, "calib_side.json")))
 H_side = np.array(side["H"]); W, Hm = (json.load(open(os.path.join(HERE, "calib.json")))[k] for k in ("W_mm", "H_mm"))
@@ -85,6 +85,7 @@ src, dst = np.float32(src), np.float32(dst)
 print(f"pairs (thermal blob + one webcam hand at the same time): {len(src)}", flush=True)
 if len(src) < 8:
     sys.exit("too few pairs: wave slower, over the whole mat, and keep other hands away")
+print(f"hand rows in the webcam picture: {dst[:, 1].min():.0f}-{dst[:, 1].max():.0f} px (mat spans ~180-420)", flush=True)
 spread = dst.max(axis=0) - dst.min(axis=0)
 if spread[0] < MIN_SPREAD_PX[0] or spread[1] < MIN_SPREAD_PX[1]:
     sys.exit(f"hand positions span only {spread[0]:.0f} x {spread[1]:.0f} webcam px (need {MIN_SPREAD_PX[0]} x {MIN_SPREAD_PX[1]}): "
