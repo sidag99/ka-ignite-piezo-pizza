@@ -1,0 +1,6 @@
+{
+  "_note": "Where tidy puts tools down (mat frame, mm); tools within radius_mm count as put away. Null = tidy off. Restart the orchestrator after changing it. See common/topics.md, Bench positions.",
+  "x_mm": null,
+  "y_mm": null,
+  "radius_mm": 60
+}

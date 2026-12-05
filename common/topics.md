@@ -2,7 +2,18 @@
 
 Copied from the build plan's Interfaces section. Change a topic only after telling the team; the owner of E updates this file and the plan together.
 
-**Transport:** MQTT. Broker = Mosquitto on the Mac, port 1883 (WebSocket 9001 for the dashboard). Fixed IPs ending .10 the Mac (arm, broker, supervisor, orchestrator), .11 the Pi (vision, gripper, status screen), .12 D's laptop (voice), .13 stop box. Every message is JSON with `ts` (Unix seconds, float).
+**Transport:** MQTT. Broker = Mosquitto on the Mac, port 1883 (WebSocket 9001 for the dashboard), started with `mosquitto -c common/mosquitto.conf`. Every message is JSON with `ts` (Unix seconds, float).
+
+**Network (as set up Sat 5 Dec; replaces the planned .10–.13):** Wi-Fi `Piezo`, router 192.168.10.1. Reserve these in the router (Devices → edit) so they don't change:
+
+| Device | Address | Runs |
+|---|---|---|
+| Siddharth's Mac | **192.168.10.27** (the broker: everyone connects here) | arm, broker, supervisor, orchestrator |
+| The Pi | 192.168.10.30 on Wi-Fi (Ethernet planned) | vision, gripper if B needs it, status screen |
+| D's laptop | fill in | voice |
+| Stop box (Pico 2 W) | 192.168.10.76 | stop button |
+
+On the Mac, "Private Wi-Fi address" must be off for `Piezo`, or its address changes.
 
 | Topic | Publisher | Rate | Payload |
 |---|---|---|---|
@@ -11,7 +22,7 @@ Copied from the build plan's Interfaces section. Change a topic only after telli
 | `vision/hand` | C | 10 Hz | `{"present": bool, "zone": "work"/"handover"/null, "dist_mm": number/null, "source": "depth"/"thermal"/"both", "ts"}` |
 | `gripper/state` | B | 20 Hz | `{"pos_pct", "load_pct", "holding": bool, "tug": bool, "ts"}` |
 | `gripper/cmd` | E | on event | `{"action": "open"/"close_gentle"/"release_on_tug", "limit_pct": number}` |
-| `arm/cmd` | E | on event | `{"action": "home"/"pick_from_holder"/"go_handover"/"pick_at"/"place_in_holder", "tool", "x_mm", "y_mm", "z_mm", "yaw_deg", "speed": "slow"/"normal"}` |
+| `arm/cmd` | E | on event | `{"action": "home"/"pick_from_holder"/"go_handover"/"pick_at"/"place_in_holder", "tool", "x_mm", "y_mm", "z_mm", "yaw_deg", "speed": "slow"/"normal"}`. No holders (Sat 5 Dec): `pick_from_holder` is unused, and `place_in_holder` means "put the tool you hold down at the drop spot" (no position in the message; the arm knows the spot as a taught pose) |
 | `arm/status` | A | 10 Hz + on done | `{"busy": bool, "action", "result": "ok"/"fail"/null, "ts"}` |
 | `safety/estop` | E (stop box) | 10 Hz | `{"pressed": bool, "ts"}`; the heartbeat itself matters |
 | `safety/state` | E (supervisor) | 10 Hz | `{"state": "RUN"/"SLOW"/"STOP", "reason": "hand_in_work_zone"/"estop"/"heartbeat_lost"/null, "ts"}` |
@@ -26,6 +37,17 @@ Copied from the build plan's Interfaces section. Change a topic only after telli
 ## Mat frame (A, B, C)
 
 Four ArUco markers (DICT_4X4_50, IDs 0–3, 50 mm) at the mat corners. Origin = centre of marker 0; x towards marker 1, y towards marker 3, z up; millimetres. `yaw_deg` = angle of the tool's long axis from +x, counter-clockwise, 0–180.
+
+## Bench positions (`common/`, mat frame, filled in once the bench is fixed)
+
+| File | Who measures | Fields | Used by |
+|---|---|---|---|
+| `arm_base.json` | A (A7) | `x_mm`, `y_mm`: the base servo's turning axis on the mat; `yaw_deg`: the arm's forward (+x) direction from mat +x, counter-clockwise | A converts mat ↔ arm: mat = (x_mm, y_mm) + rotate(yaw_deg) · 1000 · (x_arm, y_arm); z_mat = 1000 · z_arm |
+| `handover_spot.json` | E with A (E7) | `x_mm`, `y_mm`, `z_mm`: where the arm holds tools out; `radius_mm`: the hand-over zone around it | C: a hand inside the radius is zone `handover`, elsewhere on the mat `work` |
+| `drop_spot.json` | E with A | `x_mm`, `y_mm`: where tidy (and "nobody took it") puts tools down; `radius_mm` | E: tools inside it count as put away; A teaches it as a pose for `place_in_holder` |
+| `holders.json` | — | unused since Sat 5 Dec (no holders) | — |
+
+Send the measured numbers to E; E commits them. The orchestrator reads `drop_spot.json` when it starts.
 
 ## Tools
 

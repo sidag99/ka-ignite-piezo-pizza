@@ -1,0 +1,7 @@
+{
+  "_note": "E7: where the arm holds tools out (mat frame, mm). A hand within radius_mm of x/y is zone 'handover' for C's vision/hand. See common/topics.md, Bench positions.",
+  "x_mm": null,
+  "y_mm": null,
+  "z_mm": null,
+  "radius_mm": 100
+}

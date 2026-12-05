@@ -10,16 +10,21 @@ fetch <tool>:
     3. arm/cmd go_handover, slow
     4. gripper/cmd release_on_tug, then wait for gripper/state holding=false
     5. ui/say "Here you go", arm/cmd home
-    If nobody takes it, it reminds every 20 s and keeps holding (there is no drop spot yet).
+    Starts only if B's gripper/state is coming in (else nobody could take the tool; --no-gripper skips this).
+    If nobody takes it, it reminds every 20 s; after 60 s it puts the tool at the drop spot (if set) or goes
+    home holding it. If gripper/state stops during the hand-over, it says so and goes home holding the tool.
+tidy: every tool the camera sees outside the drop spot: arm/cmd pick_at, then place_in_holder (= put it at
+    the drop spot, common/drop_spot.json), then home. A tool whose pick fails twice: "please put it back".
 home: ends the current job, then arm/cmd home once the arm is free.
 stop (voice): ends the current job; the arm finishes its current step. The real stop is the stop box.
-tidy, dance, resume: not built yet; it says so.
+dance, resume: not built yet; it says so.
 
 A step that fails (arm/status result fail, or no answer in time) ends the job: it says what failed, waits
 for safety to allow moves, and sends the arm home.
 
     uvx --with paho-mqtt python orchestrator/orchestrator.py
-    python common/fake_bus.py --fake vision gripper     # to try it without C and B
+    uvx --with paho-mqtt python orchestrator/orchestrator.py --no-gripper   # bench: no B yet; HOME to end a fetch
+    uvx --with paho-mqtt python orchestrator/rehearse.py --help              # the whole demo with fake parts
     uvx --with paho-mqtt pytest orchestrator/           # tests (fake arm, gripper, camera)
 """
 from __future__ import annotations
@@ -27,7 +32,9 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import math
 import time
+from pathlib import Path
 
 TOOL_NAMES = {"screwdriver": "screwdriver", "cutter": "cutter", "tool3": "pliers"}
 SEEN_MAX_AGE_S = 1.0     # vision/tools older than this: we can't see the tool
@@ -35,6 +42,19 @@ SAFETY_MAX_AGE_S = 0.3   # same as the arm (rule A)
 START_TIMEOUT_S = 3.0    # the arm must take a command within this
 STEP_TIMEOUT_S = 30.0    # and finish it within this
 REMIND_S = 20.0          # "please take the cutter" every 20 s
+GIVE_UP_S = 60.0         # nobody took it: put it down (drop spot) or go home holding it
+GRIPPER_MAX_AGE_S = 1.0  # gripper/state older than this: the gripper isn't there
+PICK_TRIES = 2           # tidy: give up on a tool after this many failed picks
+DROP_SPOT_FILE = Path(__file__).resolve().parent.parent / "common" / "drop_spot.json"
+
+
+def load_drop_spot(path: Path = DROP_SPOT_FILE) -> dict | None:
+    """{"x_mm", "y_mm", "radius_mm"} in the mat frame, or None while it isn't measured yet."""
+    try:
+        d = json.loads(path.read_text())
+        return {"x_mm": float(d["x_mm"]), "y_mm": float(d["y_mm"]), "radius_mm": float(d.get("radius_mm") or 60)}
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
 
 
 class StepFailed(Exception):
@@ -43,9 +63,12 @@ class StepFailed(Exception):
 
 class Orchestrator:
     def __init__(self, publish, clock=time.monotonic, wall=time.time,
-                 start_timeout=START_TIMEOUT_S, step_timeout=STEP_TIMEOUT_S, remind_s=REMIND_S):
+                 start_timeout=START_TIMEOUT_S, step_timeout=STEP_TIMEOUT_S, remind_s=REMIND_S,
+                 give_up_s=GIVE_UP_S, drop_spot: dict | None = None, require_gripper: bool = True):
         self.publish, self.clock, self.wall = publish, clock, wall
         self.start_timeout, self.step_timeout, self.remind_s = start_timeout, step_timeout, remind_s
+        self.give_up_s, self.drop_spot, self.require_gripper = give_up_s, drop_spot, require_gripper
+        self.gripper_at: float | None = None
         self.tools: list[dict] = []
         self.tools_at: float | None = None
         self.arm: dict = {}
@@ -70,7 +93,7 @@ class Orchestrator:
         elif topic == "arm/status":
             self.arm = msg
         elif topic == "gripper/state":
-            self.gripper = msg
+            self.gripper, self.gripper_at = msg, now
         elif topic == "safety/state":
             self.safety, self.safety_at = msg.get("state"), now
         elif topic == "voice/intent":
@@ -93,11 +116,21 @@ class Orchestrator:
                 self.say(f"Busy with the {self.job_name}. Press HOME to cancel it.")
             elif not self.safety_ok():
                 self.say("The stop is on. Press RESUME first.")
+            elif self.require_gripper and not self.gripper_ok():
+                self.say("The gripper isn't connected, so I can't hand tools over.")
             else:
                 self.start(f"fetch {TOOL_NAMES[tool]}", self.fetch(tool))
-        elif intent in ("tidy", "dance", "resume"):
-            self.say({"tidy": "Tidying isn't ready yet.", "dance": "Dancing isn't ready yet.",
-                      "resume": "Press RESUME on the stop box."}[intent])
+        elif intent == "tidy":
+            if self.busy():
+                self.say(f"Busy with the {self.job_name}. Press HOME to cancel it.")
+            elif not self.safety_ok():
+                self.say("The stop is on. Press RESUME first.")
+            elif self.drop_spot is None:
+                self.say("I don't know where to put the tools yet.")
+            else:
+                self.start("tidy", self.tidy())
+        elif intent in ("dance", "resume"):
+            self.say({"dance": "Dancing isn't ready yet.", "resume": "Press RESUME on the stop box."}[intent])
 
     # ---- jobs ----
     def busy(self) -> bool:
@@ -137,9 +170,64 @@ class Orchestrator:
                             f"I couldn't bring you the {name}.")
         self.publish("gripper/cmd", {"action": "release_on_tug"})
         self.say(f"Here's the {name}. Take it when you're ready.")
-        while not await self.wait_for(lambda: self.gripper.get("holding") is False, self.remind_s):
-            self.say(f"Please take the {name}.")
-        self.say("Here you go.")
+        if await self.wait_taken(name):
+            self.say("Here you go.")
+        elif self.drop_spot is not None:
+            self.say(f"Nobody took the {name}. I'll put it down.")
+            await self.arm_step({"action": "place_in_holder", "tool": tool, "speed": "normal"},
+                                f"I couldn't put the {name} down.")
+        else:
+            self.say(f"Nobody took the {name}. I'll keep hold of it.")
+        await self.go_home()
+
+    async def wait_taken(self, name: str) -> bool:
+        """True once the person has taken the tool; False after give_up_s. StepFailed if the gripper goes quiet."""
+        taken = lambda: self.gripper.get("holding") is False and self.gripper_ok()
+        lost = lambda: self.require_gripper and not self.gripper_ok()
+        end = self.clock() + self.give_up_s
+        while self.clock() < end:
+            if await self.wait_for(lambda: taken() or lost(), min(self.remind_s, end - self.clock())):
+                if taken():
+                    return True
+                raise StepFailed(f"The gripper stopped answering. I'll keep hold of the {name}.")
+            if self.clock() < end:
+                self.say(f"Please take the {name}.")
+        return False
+
+    async def tidy(self) -> None:
+        """Pick every tool outside the drop spot and put it there, one by one, then go home."""
+        given_up: set[str] = set()
+        moved = 0
+        while True:
+            fresh_after = self.clock()
+            await self.wait_for(lambda: self.tools_at is not None and self.tools_at > fresh_after, 1.5)
+            todo = [t for t in self.loose_tools() if t not in given_up]
+            if not todo:
+                break
+            tool = todo[0]
+            name = TOOL_NAMES[tool]
+            picked = gone = False
+            for _ in range(PICK_TRIES):
+                spot = self.find(tool)
+                if spot is None:
+                    gone = True
+                    break
+                try:
+                    await self.arm_step({"action": "pick_at", "tool": tool, **spot, "speed": "normal"}, "")
+                    picked = True
+                    break
+                except StepFailed:
+                    pass
+            if not picked:
+                given_up.add(tool)
+                if not gone:
+                    self.say(f"I couldn't pick up the {name}, please put it back.")
+                continue
+            await self.arm_step({"action": "place_in_holder", "tool": tool, "speed": "normal"},
+                                f"I couldn't put the {name} away.")
+            given_up.add(tool)   # never pick the same tool twice in one tidy, even if the camera still sees it
+            moved += 1
+        self.say("All tidy." if moved else "Nothing to tidy.")
         await self.go_home()
 
     async def go_home(self) -> None:
@@ -196,10 +284,28 @@ class Orchestrator:
         return (self.safety in ("RUN", "SLOW") and self.safety_at is not None
                 and self.clock() - self.safety_at < SAFETY_MAX_AGE_S)
 
+    def gripper_ok(self) -> bool:
+        return self.gripper_at is not None and self.clock() - self.gripper_at < GRIPPER_MAX_AGE_S
+
+    def in_drop_spot(self, t: dict) -> bool:
+        d = self.drop_spot
+        try:
+            return d is not None and math.hypot(float(t["x_mm"]) - d["x_mm"], float(t["y_mm"]) - d["y_mm"]) < d["radius_mm"]
+        except (KeyError, TypeError, ValueError):
+            return False
+
+    def loose_tools(self) -> list[str]:
+        """Tool ids the camera sees right now outside the drop spot, best seen first."""
+        if self.tools_at is None or self.clock() - self.tools_at > SEEN_MAX_AGE_S:
+            return []
+        seen = sorted((t for t in self.tools if t.get("id") in TOOL_NAMES and not self.in_drop_spot(t)),
+                      key=lambda t: -(t.get("conf") or 0))
+        return list(dict.fromkeys(t["id"] for t in seen))
+
     def find(self, tool: str) -> dict | None:
         if self.tools_at is None or self.clock() - self.tools_at > SEEN_MAX_AGE_S:
             return None
-        seen = [t for t in self.tools if t.get("id") == tool]
+        seen = [t for t in self.tools if t.get("id") == tool and not self.in_drop_spot(t)]
         if not seen:
             return None
         best = max(seen, key=lambda t: t.get("conf") or 0)
@@ -219,17 +325,22 @@ async def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--host", default="localhost", help="MQTT broker (the Mac hub)")
     ap.add_argument("--port", type=int, default=1883)
+    ap.add_argument("--no-gripper", action="store_true",
+                    help="fetch even without gripper/state (bench testing before B's node runs; not for the demo)")
     args = ap.parse_args()
 
     loop = asyncio.get_running_loop()
     client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
-    orch = Orchestrator(lambda t, p: client.publish(t, json.dumps(p)))
+    drop = load_drop_spot()
+    orch = Orchestrator(lambda t, p: client.publish(t, json.dumps(p)), drop_spot=drop,
+                        require_gripper=not args.no_gripper)
     topics = ["voice/intent", "vision/tools", "arm/status", "gripper/state", "safety/state"]
     client.on_connect = lambda c, *_: c.subscribe([(t, 0) for t in topics])
     client.on_message = lambda c, u, m: loop.call_soon_threadsafe(orch.on_message, m.topic, m.payload)
     client.connect(args.host, args.port)
     client.loop_start()
-    print("orchestrator up")
+    print("orchestrator up;", f"drop spot {drop}" if drop else "no drop spot yet (common/drop_spot.json)",
+          "; NO gripper check" if args.no_gripper else "")
     try:
         await asyncio.Event().wait()
     finally:

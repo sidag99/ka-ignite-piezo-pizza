@@ -11,10 +11,14 @@ CUTTER = {"id": "cutter", "x_mm": 320.0, "y_mm": 210.0, "z_mm": 8.0, "yaw_deg": 
 class World:
     """Answers arm/cmd like arm_node.py: busy, then a result. fail_on = actions that fail."""
 
-    def __init__(self, fail_on=(), ignore=(), move_s=0.05):
+    def __init__(self, fail_on=(), ignore=(), move_s=0.05, gripper=True, **orch_kw):
         self.fail_on, self.ignore, self.move_s = set(fail_on), set(ignore), move_s
+        self.gripper = gripper  # B's node sends gripper/state
+        self.holding = True
         self.sent = []      # (topic, payload) the orchestrator published
-        self.orch = Orchestrator(self.publish, start_timeout=0.3, step_timeout=1.0, remind_s=0.2)
+        kw = dict(start_timeout=0.3, step_timeout=1.0, remind_s=0.2, give_up_s=10.0)
+        kw.update(orch_kw)
+        self.orch = Orchestrator(self.publish, **kw)
 
     def publish(self, topic, payload):
         self.sent.append((topic, payload))
@@ -34,6 +38,13 @@ class World:
 
     def safe(self, state="RUN"):
         self.msg("safety/state", state=state, reason=None, ts=time.time())
+        if self.gripper:
+            self.msg("gripper/state", pos_pct=40.0, load_pct=30.0, holding=self.holding, tug=False, ts=time.time())
+
+    def take(self):
+        """The person pulls the tool out of the gripper."""
+        self.holding = False
+        self.msg("gripper/state", pos_pct=90.0, load_pct=0.0, holding=False, tug=True, ts=time.time())
 
     def see(self, *tools):
         self.msg("vision/tools", tools=list(tools), ts=time.time())
@@ -67,7 +78,7 @@ def test_fetch_full_flow():
         assert (pick["x_mm"], pick["y_mm"], pick["z_mm"], pick["yaw_deg"]) == (320.0, 210.0, 8.0, 35.0)
         assert ("gripper/cmd", {"action": "release_on_tug"}) in w.sent
         assert any("Please take the cutter" in s for s in w.said())   # reminder while nobody takes it
-        w.msg("gripper/state", holding=False, tug=True)
+        w.take()
         await w.settle(0.3)
         assert w.arm_cmds() == ["pick_at", "go_handover", "home"]
         assert "Here you go." in w.said()
@@ -173,7 +184,7 @@ def test_home_cancels_job():
         await w.settle(0.3)
         assert w.arm_cmds()[-1] == "home"
         assert not w.orch.busy()
-        w.msg("gripper/state", holding=False)
+        w.take()
         await w.settle(0.2)
         assert "Here you go." not in w.said()
     run(go())
@@ -213,7 +224,8 @@ def test_not_ready_intents_and_unknown_tool():
         w.msg("voice/intent", intent="fetch", tool="hammer")
         await asyncio.sleep(0.05)
         assert w.arm_cmds() == []
-        assert w.said() == ["Tidying isn't ready yet.", "Dancing isn't ready yet.", "Sorry, which tool?"]
+        assert w.said() == ["I don't know where to put the tools yet.", "Dancing isn't ready yet.",
+                            "Sorry, which tool?"]
     run(go())
 
 
@@ -224,4 +236,119 @@ def test_pliers_name_for_tool3():
         w.msg("voice/intent", intent="fetch", tool="tool3")
         await w.settle(0.2)
         assert "I can't see the pliers." in w.said()
+    run(go())
+
+
+# ---- gripper missing, nobody takes it ----
+
+DROP = {"x_mm": 50.0, "y_mm": 50.0, "radius_mm": 60.0}
+SCREWDRIVER = dict(CUTTER, id="screwdriver", x_mm=200.0, y_mm=100.0)
+IN_DROP = dict(CUTTER, id="tool3", x_mm=60.0, y_mm=40.0)
+
+
+def test_no_fetch_without_gripper():
+    async def go():
+        w = World(gripper=False)
+        w.safe(); w.see(CUTTER)
+        w.msg("voice/intent", intent="fetch", tool="cutter")
+        await asyncio.sleep(0.05)
+        assert w.arm_cmds() == []
+        assert "The gripper isn't connected, so I can't hand tools over." in w.said()
+    run(go())
+
+
+def test_no_gripper_flag_fetches_anyway_and_gives_up():
+    async def go():
+        w = World(gripper=False, require_gripper=False, give_up_s=0.3)
+        w.safe(); w.see(CUTTER)
+        w.msg("voice/intent", intent="fetch", tool="cutter")
+        await w.settle(0.8)
+        assert w.arm_cmds() == ["pick_at", "go_handover", "home"]
+        assert "Nobody took the cutter. I'll keep hold of it." in w.said()
+    run(go())
+
+
+def test_gripper_goes_quiet_during_handover():
+    async def go():
+        w = World()
+        w.safe(); w.see(CUTTER)
+        w.msg("voice/intent", intent="fetch", tool="cutter")
+        await w.settle(0.25)           # at the hand-over
+        w.gripper = False              # B's node stops
+        await w.settle(1.4)
+        assert w.arm_cmds() == ["pick_at", "go_handover", "home"]
+        assert "The gripper stopped answering. I'll keep hold of the cutter." in w.said()
+        assert "Here you go." not in w.said()
+    run(go())
+
+
+def test_nobody_takes_it_puts_it_at_drop_spot():
+    async def go():
+        w = World(give_up_s=0.3, drop_spot=DROP)
+        w.safe(); w.see(CUTTER)
+        w.msg("voice/intent", intent="fetch", tool="cutter")
+        await w.settle(0.8)
+        assert w.arm_cmds() == ["pick_at", "go_handover", "place_in_holder", "home"]
+        assert "Nobody took the cutter. I'll put it down." in w.said()
+    run(go())
+
+
+def test_tool_in_drop_spot_is_not_fetched():
+    async def go():
+        w = World(drop_spot=DROP)
+        w.safe(); w.see(dict(CUTTER, x_mm=55.0, y_mm=45.0))
+        w.msg("voice/intent", intent="fetch", tool="cutter")
+        await w.settle(0.2)
+        assert "I can't see the cutter." in w.said()
+    run(go())
+
+
+# ---- tidy ----
+
+async def tidy_world(*tools, **kw):
+    w = World(drop_spot=DROP, **kw)
+    w.safe(); w.see(*tools)
+    w.msg("voice/intent", intent="tidy", tool=None)
+    end = time.monotonic() + 1.5
+    while time.monotonic() < end and (w.orch.busy() or not w.arm_cmds()):
+        w.safe(); w.see(*tools)        # the camera keeps seeing them (a fake camera doesn't move tools)
+        await asyncio.sleep(0.02)
+    return w
+
+
+def test_tidy_puts_each_loose_tool_away_once():
+    async def go():
+        w = await tidy_world(CUTTER, SCREWDRIVER, IN_DROP)
+        assert w.arm_cmds() == ["pick_at", "place_in_holder", "pick_at", "place_in_holder", "home"]
+        tools = [p.get("tool") for t, p in w.sent if t == "arm/cmd" and p["action"] == "pick_at"]
+        assert sorted(tools) == ["cutter", "screwdriver"]       # tool3 already lies in the drop spot
+        assert "All tidy." in w.said()
+    run(go())
+
+
+def test_tidy_gives_up_after_two_failed_picks():
+    async def go():
+        w = await tidy_world(CUTTER, fail_on={"pick_at"})
+        assert w.arm_cmds() == ["pick_at", "pick_at", "home"]
+        assert "I couldn't pick up the cutter, please put it back." in w.said()
+        assert "Nothing to tidy." in w.said()
+    run(go())
+
+
+def test_tidy_nothing_loose():
+    async def go():
+        w = await tidy_world(IN_DROP)
+        assert w.arm_cmds() == ["home"]
+        assert "Nothing to tidy." in w.said()
+    run(go())
+
+
+def test_no_tidy_while_stopped():
+    async def go():
+        w = World(drop_spot=DROP)
+        w.safe("STOP"); w.see(CUTTER)
+        w.msg("voice/intent", intent="tidy", tool=None)
+        await asyncio.sleep(0.05)
+        assert w.arm_cmds() == []
+        assert "The stop is on. Press RESUME first." in w.said()
     run(go())

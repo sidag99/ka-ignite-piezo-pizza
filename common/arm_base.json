@@ -1,0 +1,6 @@
+{
+  "_note": "A7: the arm base's turning axis on the mat (mm) and the arm's forward (+x) direction from mat +x, counter-clockwise (deg). Measured by A, committed by E. See common/topics.md, Bench positions.",
+  "x_mm": null,
+  "y_mm": null,
+  "yaw_deg": null
+}
