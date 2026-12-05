@@ -19,9 +19,12 @@ Status details: Buttons, OLED screen, Wi-Fi and broker tested. Runs on its own f
 
 `safety/estop` is sent 10x per second all the time (heartbeat), so the safety code can STOP if the box goes silent for 0.5 s. (Was 5x: on Sat 5 Dec that gave a >0.5 s gap about every 30 s. Wi-Fi power saving is now off too.)
 
+## If it hangs
+A watchdog restarts the Pico if the main loop stops for 8 s (also after Ctrl-C from `mpremote`/Thonny); it is back on the bus in about 20 s, and safety holds the arm meanwhile. Network reads and writes wait at most 2 s, so a message cut off by Wi-Fi makes it reconnect instead of hanging.
+
 ## Screen
 Joy-IT SBC-OLED01 V2 (SSD1306, 0x3C): SDA GP4, SCL GP5, VCC 3V3(OUT), GND. Four lines:
-- **Top (big):** the button whose job is running: GO or HOME until the arm has finished (or 3 s if it never starts), RESUME and SELECT for 1.5 s. STOP while this box is stopped. Otherwise the status: the supervisor's `safety/state` (RUN, SLOW, STOP), or `----` when none came for 1 s (supervisor not running, so the arm will not move). The box listens to `safety/state` and `arm/status` for this.
+- **Top (big):** the button whose job is running: GO or HOME until the arm has finished (or 3 s if it never starts), RESUME and SELECT for 1.5 s. STOP while this box is stopped. Otherwise the status: the supervisor's `safety/state` (RUN, SLOW, STOP), or `----` when none came for 2.5 s (supervisor not running, so the arm will not move). The box listens only to `safety/display` for this: the supervisor's state plus the arm's busy flag, sent on change and otherwise once a second, so the box's Wi-Fi stays quiet.
 - The selected item (`> CUTTER`).
 - What the last button did (`sent CUTTER`, `sent HOME`, `stop cleared`, `press RESUME`).
 - **Bottom:** always the status: `safety: RUN`, `STOP: button`, `STOP: hand`, `STOP: no signal`, `no supervisor`, or a connection problem (`wifi...`, `no broker`).

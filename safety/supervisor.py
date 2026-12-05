@@ -1,6 +1,7 @@
 """E: the safety supervisor (tasks E6 and E10).
 
-Sends `safety/state` 10 times a second (common/topics.md, fail-safe rule E):
+Sends `safety/state` 10 times a second (common/topics.md, fail-safe rule E), plus `safety/display`, a slow
+copy for the stop box's screen with the arm's busy flag (on change, else once a second):
     STOP  "estop"             the stop box says pressed
     STOP  "heartbeat_lost"    no stop-box message for 0.5 s (box unplugged, Wi-Fi down, never seen),
                               or no vision/hand message for 0.5 s
@@ -28,6 +29,9 @@ import time
 MAX_AGE_S = 0.5     # rule E: stop box or vision older than this -> STOP
 PERIOD_S = 0.1      # 10 Hz
 HANDOVER_ACTION = "go_handover"
+DISPLAY_TOPIC = "safety/display"
+DISPLAY_EVERY_S = 1.0   # safety/display: on change, else once a second (keeps the stop box's Wi-Fi quiet)
+ARM_STATUS_MAX_AGE_S = 1.0
 
 
 class Supervisor:
@@ -41,6 +45,8 @@ class Supervisor:
         self.hand_in_work: bool | None = None
         self.hand_at: float | None = None
         self.arm_action: str | None = None
+        self.arm_busy = False
+        self.arm_at: float | None = None
 
     def on_message(self, topic: str, payload: bytes, now: float) -> None:
         try:
@@ -61,6 +67,11 @@ class Supervisor:
             self.hand_at = now
         elif topic == "arm/status":
             self.arm_action = msg.get("action")
+            self.arm_busy, self.arm_at = msg.get("busy") is True, now
+
+    def arm_busy_now(self, now: float) -> bool:
+        """For the display only: the arm reports busy, and recently."""
+        return self.arm_busy and self.arm_at is not None and now - self.arm_at < ARM_STATUS_MAX_AGE_S
 
     def _fresh(self, at: float | None, now: float) -> bool:
         return at is not None and now - at < self.max_age_s
@@ -76,6 +87,21 @@ class Supervisor:
             if self.hand_in_work and self.arm_action != HANDOVER_ACTION:
                 return "STOP", "hand_in_work_zone"
         return "RUN", None
+
+
+class DisplayThrottle:
+    """safety/display goes out when what it shows changes, else once every `every_s`."""
+
+    def __init__(self, every_s: float = DISPLAY_EVERY_S):
+        self.every_s = every_s
+        self.last_key = None
+        self.last_at: float | None = None
+
+    def due(self, key, now: float) -> bool:
+        if key != self.last_key or self.last_at is None or now - self.last_at >= self.every_s:
+            self.last_key, self.last_at = key, now
+            return True
+        return False
 
 
 def main() -> None:
@@ -119,17 +145,23 @@ def main() -> None:
           f"sending {out_topic}")
 
     last = None
+    display = DisplayThrottle()
     next_at = time.monotonic()
     try:
         while True:
+            now = time.monotonic()
             with lock:
-                state, reason = sup.decide(time.monotonic())
+                state, reason = sup.decide(now)
+                busy = sup.arm_busy_now(now)
             data = json.dumps({"state": state, "reason": reason, "ts": time.time()})
             sent.add(data)
             if len(sent) > 50:
                 sent.clear()
                 sent.add(data)
             client.publish(out_topic, data)
+            if not args.dry_run and display.due((state, reason, busy), now):
+                client.publish(DISPLAY_TOPIC, json.dumps({"state": state, "reason": reason, "arm_busy": busy,
+                                                          "ts": time.time()}))
             if (state, reason) != last:
                 print(time.strftime("%H:%M:%S"), state, reason or "")
                 last = (state, reason)

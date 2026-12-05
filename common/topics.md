@@ -26,6 +26,7 @@ On the Mac, "Private Wi-Fi address" must be off for `Piezo`, or its address chan
 | `arm/status` | A | 10 Hz + on done | `{"busy": bool, "action", "result": "ok"/"fail"/null, "ts"}` |
 | `safety/estop` | E (stop box) | 10 Hz | `{"pressed": bool, "ts"}`; the heartbeat itself matters |
 | `safety/state` | E (supervisor) | 10 Hz | `{"state": "RUN"/"SLOW"/"STOP", "reason": "hand_in_work_zone"/"estop"/"heartbeat_lost"/null, "ts"}` |
+| `safety/display` | E (supervisor) | on change + 1 Hz | `{"state", "reason"` as in `safety/state`, `"arm_busy": bool, "ts"}`; for screens only (the stop box's), never for safety decisions. A slow copy so the stop box's Wi-Fi stays quiet |
 | `ui/say` | E | on event | `{"text": "Here's the screwdriver"}`; D speaks and shows it |
 
 ## Fail-safe rules

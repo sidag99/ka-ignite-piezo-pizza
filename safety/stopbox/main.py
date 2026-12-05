@@ -10,7 +10,9 @@
 #
 # Screen, top (big): the button whose job is running (GO / HOME until the arm is done, RESUME / SELECT
 #   for 1.5 s), STOP while this box is stopped, otherwise the status: the supervisor's safety/state
-#   (RUN / SLOW / STOP), or "----" if none for 1 s (supervisor not running: the arm will not move).
+#   (RUN / SLOW / STOP), or "----" if none for 2.5 s (supervisor not running: the arm will not move).
+# The box listens only to safety/display (state + arm busy, about once a second): little inbound Wi-Fi
+#   traffic, so the 10 Hz heartbeat goes out on time.
 # Then the selected item, what the last button did, and on the bottom always the status line.
 # Screen: Joy-IT SBC-OLED01 V2 (SSD1306, 128x64, I2C 0x3C): SDA GP4, SCL GP5, VCC 3V3(OUT), GND.
 # Onboard LED: slow blink = no Wi-Fi/broker, solid = ready, fast blink = STOPPED.
@@ -20,11 +22,11 @@ import network
 import time
 import json
 import framebuf
-from machine import Pin, I2C
+from machine import Pin, I2C, WDT
 
 # ---------------- fill these in ----------------
 WIFI_SSID = "Piezo"
-WIFI_PASS = "PUT-THE-PASSWORD-HERE"   # real password only on the Pico, never in the repo
+WIFI_PASS = "12345678"   # bench router only; kept in the repo on purpose (Sat 5 Dec)
 BROKER = "192.168.10.27"
 PORT = 1883
 # -----------------------------------------------
@@ -41,11 +43,13 @@ CHOICES = [
     ("DANCE",       {"intent": "dance", "tool": None}),
 ]
 
+SOCK_TIMEOUT_S = 2          # a network read/write/connect may wait at most this long
+WATCHDOG_MS = 8000          # the main loop stuck this long -> the Pico restarts itself (max ~8.3 s)
+
 T_ESTOP = "safety/estop"
 T_INTENT = "voice/intent"
-T_STATE = "safety/state"    # what the supervisor decided (shown on the screen)
-T_ARM = "arm/status"        # is the arm busy (so the screen knows when GO/HOME are done)
-MAX_AGE_MS = 1000           # safety/state or arm/status older than this counts as missing
+T_DISPLAY = "safety/display"  # supervisor's slow copy: state, reason, arm_busy (on change + 1 Hz)
+MAX_AGE_MS = 2500           # safety/display older than this counts as missing
 BRIEF_MS = 1500             # RESUME / SELECT stay on top this long
 START_MS = 3000             # GO / HOME: if the arm hasn't started by then, nothing is running
 DONE_MS = 1000              # GO / HOME: arm idle this long = the job is over
@@ -91,6 +95,8 @@ def big_text(text, x, y, scale=3):
 
 wlan = network.WLAN(network.STA_IF)
 client = None
+rx = b""                    # bytes received from the broker, not yet a whole message
+RX_MAX = 4096
 stopped = False
 sel = 0
 conn = "starting..."        # connection problem for the bottom line; "" when connected
@@ -191,11 +197,10 @@ def on_mqtt(topic, data):
         return
     if not isinstance(msg, dict):
         return
-    if topic == T_STATE.encode():
-        if msg.get("state") in ("RUN", "SLOW", "STOP"):
-            safety_state, safety_reason, safety_at = msg["state"], msg.get("reason"), time.ticks_ms()
-    elif topic == T_ARM.encode():
-        arm_busy, arm_at = msg.get("busy") is True, time.ticks_ms()
+    if topic == T_DISPLAY.encode() and msg.get("state") in ("RUN", "SLOW", "STOP"):
+        now = time.ticks_ms()
+        safety_state, safety_reason, safety_at = msg["state"], msg.get("reason"), now
+        arm_busy, arm_at = msg.get("arm_busy") is True, now
 
 
 def set_status(text):
@@ -248,17 +253,74 @@ def sync_clock():
         print("clock not synced (no internet?) -> ts is not real time:", e)
 
 
+class TimedSock:
+    """umqtt switches the socket to 'wait forever' for each message it reads; a message cut off by a
+    Wi-Fi hiccup then hung the box (Sat 5 Dec). Here 'wait forever' means wait SOCK_TIMEOUT_S, so a
+    stalled read raises an error and the loop reconnects instead."""
+
+    def __init__(self, sock, timeout):
+        self._sock, self._timeout = sock, timeout
+
+    def setblocking(self, flag):
+        if flag:
+            self._sock.settimeout(self._timeout)
+        else:
+            self._sock.setblocking(False)
+
+    def __getattr__(self, name):
+        return getattr(self._sock, name)
+
+
+def poll_mqtt():
+    """Take whatever the broker has sent, without ever waiting, and hand each whole message to on_mqtt.
+    (umqtt's check_msg waits for the rest of a half-arrived message; with 20 messages a second
+    those waits held up the heartbeat by up to 1.3 s, Sat 5 Dec.)"""
+    global rx
+    sock = client.sock
+    sock.setblocking(False)
+    try:
+        data = sock.read(512)
+    finally:
+        sock.setblocking(True)              # back to the 2 s limit for publishing
+    if data is None:
+        return                              # nothing new
+    if data == b"":
+        raise OSError("broker closed the connection")
+    rx += data
+    if len(rx) > RX_MAX:
+        raise OSError("receive buffer overflow")
+    while len(rx) >= 2:
+        size, mult, i = 0, 1, 1             # MQTT "remaining length": 1-4 bytes, 7 bits each
+        while True:
+            if i >= len(rx):
+                return                      # length not complete yet
+            b = rx[i]
+            size += (b & 0x7F) * mult
+            mult *= 128
+            i += 1
+            if not b & 0x80:
+                break
+        if len(rx) < i + size:
+            return                          # rest still on its way: keep it for the next call
+        kind, body, rx = rx[0], rx[i:i + size], rx[i + size:]
+        if kind & 0xF0 == 0x30 and len(body) >= 2:      # PUBLISH; others (PINGRESP...) ignored
+            tlen = body[0] << 8 | body[1]
+            pos = 2 + tlen + (2 if kind & 0x06 else 0)  # QoS > 0 carries a packet id
+            on_mqtt(body[2:2 + tlen], body[pos:])
+
+
 def connect_mqtt():
-    global client
+    global client, rx
     if MQTTClient is None or not wlan.isconnected():
         return
     try:
         c = MQTTClient("stopbox", BROKER, port=PORT, keepalive=30)
         c.set_callback(on_mqtt)
-        c.connect()
-        c.subscribe(T_STATE)
-        c.subscribe(T_ARM)
+        c.connect(timeout=SOCK_TIMEOUT_S)
+        c.sock = TimedSock(c.sock, SOCK_TIMEOUT_S)
+        c.subscribe(T_DISPLAY)
         client = c
+        rx = b""
         set_conn("")
     except Exception as e:
         client = None
@@ -324,8 +386,13 @@ last_beat = 0
 last_retry = time.ticks_ms()
 last_wifi_try = time.ticks_ms()
 last_blink = 0
+# Watchdog: once started it can't be stopped. If the loop below stops for WATCHDOG_MS (a hang, a crash,
+# or Ctrl-C from mpremote/Thonny) the Pico restarts and main.py runs again. Safety sees no heartbeat
+# meanwhile and holds the arm.
+wdt = WDT(timeout=WATCHDOG_MS)
 
 while True:
+    wdt.feed()
     now = time.ticks_ms()
 
     # buttons: act once on the press (not while held); ignore bounces for 50 ms
@@ -347,7 +414,7 @@ while True:
     # read the supervisor's safety/state (never waits), and redraw if the big word changed
     if client:
         try:
-            client.check_msg()
+            poll_mqtt()
         except Exception as e:
             print("receive failed:", e)
             client = None

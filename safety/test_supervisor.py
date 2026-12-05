@@ -1,7 +1,7 @@
 """Tests for supervisor.py (no broker): uvx --with paho-mqtt pytest safety/"""
 import json
 
-from supervisor import Supervisor
+from supervisor import DisplayThrottle, Supervisor
 
 
 def send(sup, topic, now, **payload):
@@ -120,3 +120,23 @@ def test_estop_wins_over_everything():
     box(sup, 0.1, pressed=True)
     hand(sup, 0.1, present=True, zone="work")
     assert sup.decide(0.1) == ("STOP", "estop")
+
+
+# ---- safety/display (screens only) ----
+def test_display_sent_on_change_else_once_a_second():
+    d = DisplayThrottle(every_s=1.0)
+    assert d.due(("RUN", None, False), 0.0)
+    assert not d.due(("RUN", None, False), 0.5)
+    assert d.due(("STOP", "estop", False), 0.6)          # change: at once
+    assert not d.due(("STOP", "estop", False), 1.5)
+    assert d.due(("STOP", "estop", False), 1.6)          # unchanged: once a second
+
+
+def test_arm_busy_for_display():
+    sup = Supervisor(use_vision=False)
+    assert not sup.arm_busy_now(0.0)
+    send(sup, "arm/status", 0.0, busy=True, action="home", result=None)
+    assert sup.arm_busy_now(0.5)
+    assert not sup.arm_busy_now(1.5)                     # arm/status gone quiet: not shown as busy
+    send(sup, "arm/status", 2.0, busy=False, action="home", result="ok")
+    assert not sup.arm_busy_now(2.1)
