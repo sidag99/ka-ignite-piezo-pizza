@@ -6,14 +6,14 @@ Copied from the build plan's Interfaces section. Change a topic only after telli
 
 | Topic | Publisher | Rate | Payload |
 |---|---|---|---|
-| `voice/intent` | D | on event | `{"intent": "fetch"/"tidy"/"stop"/"resume"/"home", "tool": "screwdriver"/"cutter"/"tool3"/null, "text": "heard words", "ts"}` |
+| `voice/intent` | D | on event | `{"intent": "fetch"/"tidy"/"stop"/"resume"/"home"/"dance", "tool": "screwdriver"/"cutter"/"tool3"/null, "text": "heard words", "ts"}` |
 | `vision/tools` | C | 5 Hz | `{"tools": [{"id", "x_mm", "y_mm", "z_mm", "yaw_deg", "conf"}], "ts"}`, only tools on the mat, not in holders |
 | `vision/hand` | C | 10 Hz | `{"present": bool, "zone": "work"/"handover"/null, "dist_mm": number/null, "source": "depth"/"thermal"/"both", "ts"}` |
 | `gripper/state` | B | 20 Hz | `{"pos_pct", "load_pct", "holding": bool, "tug": bool, "ts"}` |
 | `gripper/cmd` | E | on event | `{"action": "open"/"close_gentle"/"release_on_tug", "limit_pct": number}` |
 | `arm/cmd` | E | on event | `{"action": "home"/"pick_from_holder"/"go_handover"/"pick_at"/"place_in_holder", "tool", "x_mm", "y_mm", "z_mm", "yaw_deg", "speed": "slow"/"normal"}` |
 | `arm/status` | A | 10 Hz + on done | `{"busy": bool, "action", "result": "ok"/"fail"/null, "ts"}` |
-| `safety/estop` | E (stop box) | 5 Hz | `{"pressed": bool, "ts"}`; the heartbeat itself matters |
+| `safety/estop` | E (stop box) | 10 Hz | `{"pressed": bool, "ts"}`; the heartbeat itself matters |
 | `safety/state` | E (supervisor) | 10 Hz | `{"state": "RUN"/"SLOW"/"STOP", "reason": "hand_in_work_zone"/"estop"/"heartbeat_lost"/null, "ts"}` |
 | `ui/say` | E | on event | `{"text": "Here's the screwdriver"}`; D speaks and shows it |
 

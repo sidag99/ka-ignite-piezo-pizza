@@ -1,0 +1,145 @@
+"""E: the safety supervisor (tasks E6 and E10).
+
+Sends `safety/state` 10 times a second (common/topics.md, fail-safe rule E):
+    STOP  "estop"             the stop box says pressed
+    STOP  "heartbeat_lost"    no stop-box message for 0.5 s (box unplugged, Wi-Fi down, never seen),
+                              or no vision/hand message for 0.5 s
+    STOP  "hand_in_work_zone" vision sees a hand in the work zone, unless the arm's latest action is
+                              the hand-over (then the hand is meant to be there)
+    RUN   otherwise
+Message age is measured from when it arrives here, not from its `ts`: the stop box's clock is only
+right once it has synced over the internet.
+
+Runs on the Mac, next to the arm (no network between them). If this program dies, safety/state stops
+and the arm holds still within 300 ms (rule A). Never run it together with `fake_bus.py --fake safety`:
+the arm obeys whichever safety/state came last.
+
+    uvx --with paho-mqtt python safety/supervisor.py              # stop box + vision (the demo)
+    uvx --with paho-mqtt python safety/supervisor.py --no-vision  # stop box only, until C's hand messages run
+    uvx --with paho-mqtt python safety/supervisor.py --dry-run    # watch it decide; the arm ignores it
+    uvx --with paho-mqtt pytest safety/                           # tests
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import time
+
+MAX_AGE_S = 0.5     # rule E: stop box or vision older than this -> STOP
+PERIOD_S = 0.1      # 10 Hz
+HANDOVER_ACTION = "go_handover"
+
+
+class Supervisor:
+    """Decides RUN or STOP from the latest messages. `now` is a monotonic clock in seconds."""
+
+    def __init__(self, use_vision: bool = True, max_age_s: float = MAX_AGE_S):
+        self.use_vision = use_vision
+        self.max_age_s = max_age_s
+        self.estop_pressed: bool | None = None
+        self.estop_at: float | None = None
+        self.hand_in_work: bool | None = None
+        self.hand_at: float | None = None
+        self.arm_action: str | None = None
+
+    def on_message(self, topic: str, payload: bytes, now: float) -> None:
+        try:
+            msg = json.loads(payload)
+        except ValueError:
+            msg = None
+        if not isinstance(msg, dict):
+            msg = {}
+        if topic == "safety/estop":
+            # Anything but a clear "false" counts as pressed.
+            self.estop_pressed = msg.get("pressed") is not False
+            self.estop_at = now
+        elif topic == "vision/hand":
+            # Only "no hand" or "a hand at the hand-over spot" is clear; anything else
+            # (zone "work", zone unknown, a broken message) counts as a hand in the work zone.
+            present = msg.get("present")
+            self.hand_in_work = not (present is False or (present is True and msg.get("zone") == "handover"))
+            self.hand_at = now
+        elif topic == "arm/status":
+            self.arm_action = msg.get("action")
+
+    def _fresh(self, at: float | None, now: float) -> bool:
+        return at is not None and now - at < self.max_age_s
+
+    def decide(self, now: float) -> tuple[str, str | None]:
+        if not self._fresh(self.estop_at, now):
+            return "STOP", "heartbeat_lost"
+        if self.estop_pressed:
+            return "STOP", "estop"
+        if self.use_vision:
+            if not self._fresh(self.hand_at, now):
+                return "STOP", "heartbeat_lost"
+            if self.hand_in_work and self.arm_action != HANDOVER_ACTION:
+                return "STOP", "hand_in_work_zone"
+        return "RUN", None
+
+
+def main() -> None:
+    import paho.mqtt.client as mqtt
+    import threading
+
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--host", default="localhost", help="MQTT broker (the Mac hub)")
+    ap.add_argument("--port", type=int, default=1883)
+    ap.add_argument("--no-vision", action="store_true",
+                    help="ignore vision/hand (bench testing before C's hand messages run; not for the demo)")
+    ap.add_argument("--dry-run", action="store_true",
+                    help="send to safety/state_dryrun instead, so the arm ignores it (for watching it decide)")
+    args = ap.parse_args()
+
+    sup = Supervisor(use_vision=not args.no_vision)
+    out_topic = "safety/state_dryrun" if args.dry_run else "safety/state"
+    lock = threading.Lock()
+    sent: set[str] = set()  # our own safety/state payloads, to spot a second publisher
+    warned = [0.0]
+    client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
+
+    def on_message(c, u, m):
+        if m.topic == "safety/state":
+            if not args.dry_run and m.payload.decode(errors="replace") not in sent and time.monotonic() - warned[0] > 5:
+                warned[0] = time.monotonic()
+                print("!! another program is sending safety/state (fake_bus --fake safety?). Stop it: "
+                      "the arm obeys whichever message came last.")
+            return
+        with lock:
+            sup.on_message(m.topic, m.payload, time.monotonic())
+
+    topics = [("safety/estop", 0), ("arm/status", 0), ("safety/state", 0)]
+    if sup.use_vision:
+        topics.append(("vision/hand", 0))
+    client.on_connect = lambda c, *_: c.subscribe(topics)
+    client.on_message = on_message
+    client.connect(args.host, args.port)
+    client.loop_start()
+    print(f"safety supervisor up ({'stop box + vision' if sup.use_vision else 'stop box only, NO vision'}), "
+          f"sending {out_topic}")
+
+    last = None
+    next_at = time.monotonic()
+    try:
+        while True:
+            with lock:
+                state, reason = sup.decide(time.monotonic())
+            data = json.dumps({"state": state, "reason": reason, "ts": time.time()})
+            sent.add(data)
+            if len(sent) > 50:
+                sent.clear()
+                sent.add(data)
+            client.publish(out_topic, data)
+            if (state, reason) != last:
+                print(time.strftime("%H:%M:%S"), state, reason or "")
+                last = (state, reason)
+            next_at += PERIOD_S
+            time.sleep(max(0.0, next_at - time.monotonic()))
+    except KeyboardInterrupt:
+        pass
+    finally:
+        client.loop_stop()
+
+
+if __name__ == "__main__":
+    main()

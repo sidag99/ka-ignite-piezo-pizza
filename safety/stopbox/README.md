@@ -17,10 +17,14 @@ Status details: Buttons, OLED screen, Wi-Fi and broker tested. Runs on its own f
 | GO | GP12 | `voice/intent {"intent": "fetch"/"tidy"/"dance", "tool": ...}`, ignored while STOP |
 | HOME | GP11 | `voice/intent {"intent": "home", "tool": null}` |
 
-`safety/estop` is sent 5x per second all the time (heartbeat), so the safety code can STOP if the box goes silent for 0.5 s.
+`safety/estop` is sent 10x per second all the time (heartbeat), so the safety code can STOP if the box goes silent for 0.5 s. (Was 5x: on Sat 5 Dec that gave a >0.5 s gap about every 30 s. Wi-Fi power saving is now off too.)
 
 ## Screen
-Joy-IT SBC-OLED01 V2 (SSD1306, 0x3C): SDA GP4, SCL GP5, VCC 3V3(OUT), GND. Shows RUN/STOP, the selected item, and a status line.
+Joy-IT SBC-OLED01 V2 (SSD1306, 0x3C): SDA GP4, SCL GP5, VCC 3V3(OUT), GND. Four lines:
+- **Top (big):** the button whose job is running: GO or HOME until the arm has finished (or 3 s if it never starts), RESUME and SELECT for 1.5 s. STOP while this box is stopped. Otherwise the status: the supervisor's `safety/state` (RUN, SLOW, STOP), or `----` when none came for 1 s (supervisor not running, so the arm will not move). The box listens to `safety/state` and `arm/status` for this.
+- The selected item (`> CUTTER`).
+- What the last button did (`sent CUTTER`, `sent HOME`, `stop cleared`, `press RESUME`).
+- **Bottom:** always the status: `safety: RUN`, `STOP: button`, `STOP: hand`, `STOP: no signal`, `no supervisor`, or a connection problem (`wifi...`, `no broker`).
 
 ## For E's code (safety + orchestrator)
 - Handle the new intents `dance` and `home`.

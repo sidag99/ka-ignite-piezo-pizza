@@ -6,8 +6,12 @@
 #   SELECT  -> steps the screen: screwdriver > cutter > tool 3 > tidy > dance (sends nothing)
 #   GO      -> runs what the screen shows (voice/intent). Does nothing while STOPPED.
 #   HOME    -> voice/intent home (ends the job, arm goes home. Not a safety stop.)
-# safety/estop is sent 5x per second all the time, so safety knows the box is alive.
+# safety/estop is sent 10x per second all the time, so safety knows the box is alive.
 #
+# Screen, top (big): the button whose job is running (GO / HOME until the arm is done, RESUME / SELECT
+#   for 1.5 s), STOP while this box is stopped, otherwise the status: the supervisor's safety/state
+#   (RUN / SLOW / STOP), or "----" if none for 1 s (supervisor not running: the arm will not move).
+# Then the selected item, what the last button did, and on the bottom always the status line.
 # Screen: Joy-IT SBC-OLED01 V2 (SSD1306, 128x64, I2C 0x3C): SDA GP4, SCL GP5, VCC 3V3(OUT), GND.
 # Onboard LED: slow blink = no Wi-Fi/broker, solid = ready, fast blink = STOPPED.
 # Save this file ON THE PICO as main.py -> it runs by itself when the Pico gets power.
@@ -39,6 +43,13 @@ CHOICES = [
 
 T_ESTOP = "safety/estop"
 T_INTENT = "voice/intent"
+T_STATE = "safety/state"    # what the supervisor decided (shown on the screen)
+T_ARM = "arm/status"        # is the arm busy (so the screen knows when GO/HOME are done)
+MAX_AGE_MS = 1000           # safety/state or arm/status older than this counts as missing
+BRIEF_MS = 1500             # RESUME / SELECT stay on top this long
+START_MS = 3000             # GO / HOME: if the arm hasn't started by then, nothing is running
+DONE_MS = 1000              # GO / HOME: arm idle this long = the job is over
+REASONS = {"estop": "stop pressed", "heartbeat_lost": "no signal", "hand_in_work_zone": "hand"}
 
 led = Pin("LED", Pin.OUT)
 buttons = {name: Pin(n, Pin.IN, Pin.PULL_UP) for name, n in PINS.items()}
@@ -82,23 +93,124 @@ wlan = network.WLAN(network.STA_IF)
 client = None
 stopped = False
 sel = 0
-status = "starting..."
+conn = "starting..."        # connection problem for the bottom line; "" when connected
+note = ""                   # what the last button did (line above the bottom)
+safety_state = None         # latest safety/state from the supervisor
+safety_reason = None
+safety_at = 0               # ticks_ms when it arrived
+arm_busy = False
+arm_at = 0
+active = None               # button shown on top while its job runs: RESUME, SELECT, GO, HOME
+active_at = 0
+saw_busy = False            # GO/HOME: the arm has started moving since the press
+idle_since = None
+shown = None
+
+
+def safety_word():
+    if safety_state is None or time.ticks_diff(time.ticks_ms(), safety_at) > MAX_AGE_MS:
+        return "----"
+    return safety_state
+
+
+def top_word():
+    """Big word: STOP while this box is stopped, else the button whose job is running, else the status."""
+    if stopped:
+        return "STOP"
+    return active or safety_word()
+
+
+def status_line():
+    """Bottom line, always the status: connection, else what the supervisor says."""
+    if conn:
+        return conn
+    if stopped:
+        return "STOP: button"
+    word = safety_word()
+    if word == "----":
+        return "no supervisor"
+    if word == "STOP":
+        return "STOP: " + REASONS.get(safety_reason, "safety")
+    return "safety: " + word
 
 
 def show():
+    global shown
+    shown = (top_word(), status_line(), note, sel)
     if not oled:
         return
+    top = shown[0]
     oled.fill(0)
-    big_text("STOP" if stopped else "RUN", 0, 0)
-    oled.text("> " + CHOICES[sel][0], 0, 32)
-    oled.text(status[:16], 0, 54)
+    if len(top) <= 5:
+        big_text(top, 0, 0, 3)              # 5 letters fit at 3x
+    else:
+        big_text(top, 0, 4, 2)              # RESUME, SELECT at 2x
+    oled.text("> " + CHOICES[sel][0], 0, 28)
+    oled.text(note[:16], 0, 42)
+    oled.text(shown[1][:16], 0, 56)
     oled.show()
 
 
+def refresh():
+    if shown != (top_word(), status_line(), note, sel):
+        show()
+
+
+def activate(name):
+    global active, active_at, saw_busy, idle_since
+    active, active_at, saw_busy, idle_since = name, time.ticks_ms(), False, None
+
+
+def update_active():
+    """Drop the button from the top once its job is over."""
+    global active, saw_busy, idle_since
+    if active is None:
+        return
+    now = time.ticks_ms()
+    if active in ("RESUME", "SELECT"):
+        if time.ticks_diff(now, active_at) > BRIEF_MS:
+            active = None
+        return
+    busy = arm_busy and time.ticks_diff(now, arm_at) < MAX_AGE_MS
+    if busy:
+        saw_busy, idle_since = True, None
+    elif saw_busy:
+        if idle_since is None:
+            idle_since = now
+        elif time.ticks_diff(now, idle_since) > DONE_MS:
+            active = None
+    elif time.ticks_diff(now, active_at) > START_MS:
+        active = None                       # the arm never started
+
+
+def on_mqtt(topic, data):
+    global safety_state, safety_reason, safety_at, arm_busy, arm_at
+    try:
+        msg = json.loads(data.decode())
+    except Exception:
+        return
+    if not isinstance(msg, dict):
+        return
+    if topic == T_STATE.encode():
+        if msg.get("state") in ("RUN", "SLOW", "STOP"):
+            safety_state, safety_reason, safety_at = msg["state"], msg.get("reason"), time.ticks_ms()
+    elif topic == T_ARM.encode():
+        arm_busy, arm_at = msg.get("busy") is True, time.ticks_ms()
+
+
 def set_status(text):
-    global status
-    status = text
+    """What the last button did."""
+    global note
+    note = text
     print(text)
+    show()
+
+
+def set_conn(text):
+    """Connection state for the bottom line ("" = connected)."""
+    global conn
+    conn = text
+    print(text or "connected")
     show()
 
 
@@ -108,11 +220,15 @@ OFFLINE = WIFI_PASS == "PUT-THE-PASSWORD-HERE"   # no password yet -> buttons-on
 def start_wifi():
     """Start connecting, but don't wait: the buttons keep working meanwhile."""
     if OFFLINE:
-        set_status("offline test")
+        set_conn("offline test")
         return
     wlan.active(True)
+    try:
+        wlan.config(pm=0xa11140)            # Wi-Fi power saving off: it delays messages by up to ~0.5 s
+    except Exception as e:
+        print("could not turn off Wi-Fi power saving:", e)
     wlan.connect(WIFI_SSID, WIFI_PASS)
-    set_status("wifi...")
+    set_conn("wifi...")
 
 
 clock_ok = False
@@ -138,13 +254,16 @@ def connect_mqtt():
         return
     try:
         c = MQTTClient("stopbox", BROKER, port=PORT, keepalive=30)
+        c.set_callback(on_mqtt)
         c.connect()
+        c.subscribe(T_STATE)
+        c.subscribe(T_ARM)
         client = c
-        set_status("ready")
+        set_conn("")
     except Exception as e:
         client = None
         print("Broker FAILED at", BROKER, "->", e)
-        set_status("no broker")
+        set_conn("no broker")
 
 
 def publish(topic, msg, quiet=False):
@@ -159,7 +278,7 @@ def publish(topic, msg, quiet=False):
         except Exception as e:
             print("send failed:", e)
             client = None
-            set_status("no broker")
+            set_conn("no broker")
 
 
 def estop_msg():
@@ -175,9 +294,11 @@ def on_press(name):
     elif name == "resume":
         stopped = False
         publish(T_ESTOP, estop_msg())
-        set_status("released")
+        activate("RESUME")
+        set_status("stop cleared")
     elif name == "select":
         sel = (sel + 1) % len(CHOICES)
+        activate("SELECT")
         set_status("")                      # screen only, no message
     elif name == "go":
         if stopped:
@@ -186,10 +307,12 @@ def on_press(name):
         msg = dict(CHOICES[sel][1])
         msg["text"] = "button GO"
         publish(T_INTENT, msg)
-        set_status("GO sent")
+        activate("GO")
+        set_status("sent " + CHOICES[sel][0])
     elif name == "home":
         publish(T_INTENT, {"intent": "home", "tool": None, "text": "button HOME"})
-        set_status("HOME sent")
+        activate("HOME")
+        set_status("sent HOME")
 
 
 # ---------------- start ----------------
@@ -216,10 +339,21 @@ while True:
             last_press[name] = now          # bounce on release is ignored too
         was_up[name] = up
 
-    # heartbeat: 5x per second, so safety notices if the box dies
-    if time.ticks_diff(now, last_beat) >= 200:
+    # heartbeat: 10x per second, so safety notices if the box dies and one lost message isn't a 0.5 s gap
+    if time.ticks_diff(now, last_beat) >= 100:
         last_beat = now
         publish(T_ESTOP, estop_msg(), quiet=True)
+
+    # read the supervisor's safety/state (never waits), and redraw if the big word changed
+    if client:
+        try:
+            client.check_msg()
+        except Exception as e:
+            print("receive failed:", e)
+            client = None
+            set_conn("no broker")
+    update_active()
+    refresh()
 
     # (re)connect in the background: check every 3 s, never blocks the buttons for long
     if not OFFLINE and client is None and time.ticks_diff(now, last_retry) > 3000:
@@ -230,7 +364,7 @@ while True:
             connect_mqtt()
         elif time.ticks_diff(now, last_wifi_try) > 15000:
             last_wifi_try = now
-            set_status("no wifi, retry")
+            set_conn("no wifi, retry")
             wlan.connect(WIFI_SSID, WIFI_PASS)
 
     # LED status
