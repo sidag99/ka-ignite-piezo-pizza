@@ -5,13 +5,15 @@ Run on the Pi from this folder (needs calib.json from calibrate.py; the camera m
     python vision_node.py --dry                        print instead of publishing
     python vision_node.py --dry --show                 + debug window (VNC)
     python vision_node.py --dry --snap out.jpg         + save one annotated picture every second
+    python vision_node.py --host ... --view /dev/shm/vision_view.jpg   + live picture for viewer.py (VNC)
     --no-tools / --no-hands / --no-side / --no-thermal to switch parts off
 Start with the mat clear of hands: the first second records the empty-mat depth.
 
 Fail-safe (C11): if any camera in use stops, the node exits and both topics stop. E's supervisor treats a
 missing vision/hand as STOP. Never publishes "no hand" without a fresh frame.
 """
-import argparse, json, time
+import argparse, json, os, time
+import numpy as np
 import cv2
 from mat import Overhead
 
@@ -21,6 +23,7 @@ ap.add_argument("--port", type=int, default=1883)
 ap.add_argument("--dry", action="store_true", help="print instead of publishing")
 ap.add_argument("--show", action="store_true", help="debug window (VNC)")
 ap.add_argument("--snap", help="save an annotated picture here every second")
+ap.add_argument("--view", help="write a live annotated picture here ~10 times a second (e.g. /dev/shm/vision_view.jpg; watch it with viewer.py)")
 ap.add_argument("--no-tools", action="store_true")
 ap.add_argument("--no-hands", action="store_true")
 ap.add_argument("--no-side", action="store_true", help="don't use the side camera")
@@ -72,17 +75,56 @@ def watchdog():
 
 import threading
 threading.Thread(target=watchdog, daemon=True).start()
-next_tools = next_hand = next_snap = 0.0
+next_tools = next_hand = next_snap = next_view = 0.0
+VIEW_HZ = 10
+
+
+def thermal_img(hf):
+    """Thermal frame as a 480x360 colour picture with temperatures, or a grey 'off' panel."""
+    out = np.full((360, 480, 3), 40, np.uint8)
+    th = getattr(hf, "thermal", None) if hf else None
+    if th is None or th.frame is None:
+        cv2.putText(out, "thermal off", (150, 180), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (200, 200, 200), 2); return out
+    t = th.frame
+    lo, hi = float(np.median(t)) - 2, max(float(t.max()), float(np.median(t)) + 6)
+    n = np.clip((t - lo) / (hi - lo) * 255, 0, 255).astype(np.uint8)
+    out = cv2.applyColorMap(cv2.resize(n, (480, 360), interpolation=cv2.INTER_CUBIC), cv2.COLORMAP_INFERNO)
+    cv2.putText(out, f"thermal  max {t.max():.1f} C  room {np.median(t):.1f} C", (8, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
+    return out
+
+
+def write_view(draw, hf, msg):
+    """2x2 picture: overhead (annotated) | table webcam (annotated) / thermal | status."""
+    a = cv2.resize(draw, (480, 360))
+    b = cv2.resize(hf.side_view, (480, 360)) if hf is not None and hf.side_view is not None else np.full((360, 480, 3), 40, np.uint8)
+    c = thermal_img(hf)
+    d = np.full((360, 480, 3), 25, np.uint8)
+    lines = [time.strftime("%H:%M:%S"), "publishing" if pub else "dry run"]
+    if msg:
+        lines += [f"hand: {'YES' if msg['present'] else 'no'}   zone: {msg['zone']}", f"source: {msg['source']}   dist_mm: {msg['dist_mm']}"]
+    if hf is not None:
+        lines += [f"{k}: {v}" for k, v in hf.detail.items()]
+    for i, l in enumerate(lines):
+        col_ = (0, 0, 255) if (msg and msg["present"] and l.startswith("hand")) else (230, 230, 230)
+        cv2.putText(d, l, (12, 34 + i * 30), cv2.FONT_HERSHEY_SIMPLEX, 0.65, col_, 2)
+    img = np.vstack([np.hstack([a, b]), np.hstack([c, d])])
+    tmp = args.view + ".tmp.jpg"
+    cv2.imwrite(tmp, img, [cv2.IMWRITE_JPEG_QUALITY, 80]); os.replace(tmp, args.view)
+
+
+last_msg = None
 try:
     while True:
         col, dep = cam.frames()                             # raises if the RealSense stops -> exit
         last_frame[0] = time.time()
         now = time.time()
-        draw = col.copy() if (args.show or args.snap) else None
+        view_now = bool(args.view) and now >= next_view
+        draw = col.copy() if (args.show or args.snap or view_now) else None
         hand_ran = False
         if hands and now >= next_hand:
             next_hand = now + 0.8 / HAND_HZ          # slack so frame jitter does not skip a frame
-            send("vision/hand", hands.find(col, dep, draw))
+            last_msg = hands.find(col, dep, draw)
+            send("vision/hand", last_msg)
             hand_ran = True
             if args.dry: print("  hand detail", hands.detail, flush=True)
         if tools and now >= next_tools:
@@ -91,6 +133,12 @@ try:
         if args.snap and now >= next_snap and draw is not None and (hand_ran or not hands):   # snap with the overlay
             next_snap = now + 1.0
             cv2.imwrite(args.snap % int(now) if "%" in args.snap else args.snap, draw)   # "snap_%d.jpg" keeps them all
+        if view_now and draw is not None:
+            next_view = now + 1.0 / VIEW_HZ
+            try:
+                write_view(draw, hands, last_msg)
+            except Exception as e:                          # the live view must never stop the safety node
+                print("view:", e, flush=True)
         if args.show:
             cv2.imshow("vision", draw)
             if cv2.waitKey(1) & 0xFF in (ord('q'), 27): break

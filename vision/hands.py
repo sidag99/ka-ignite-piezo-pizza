@@ -137,6 +137,7 @@ class HandFinder:
         self.lm = _landmarker()
         self.t0 = time.time()
         self.detail = {}
+        self.side_view = None
         self._mp_job, self._mp_res, self._mp_last_t, self._mp_first = None, None, None, None
         threading.Thread(target=self._mp_loop, daemon=True).start()
         self.side = SideCam(cam.W, cam.Hm) if side else None
@@ -258,6 +259,7 @@ class HandFinder:
                 for a, b in warm_px: cv2.circle(ins, (int(a), int(b)), 6, (0, 140, 255), 2)
             for px, _, warm in out:
                 for a, b in px: cv2.circle(ins, (int(a), int(b)), 4, (0, 255, 0) if warm is not False else (255, 0, 255), -1)
+            self.side_view = ins                            # full-size annotated webcam picture (live view)
             ins = cv2.resize(ins, (213, 160))
             draw[0:160, -213:] = ins
             cv2.rectangle(draw, (draw.shape[1] - 213, 0), (draw.shape[1] - 1, 159), (255, 255, 255), 1)
