@@ -18,6 +18,8 @@ Owner: KD (GitHub `phoenix-kd`). Workstream C only; follow the root `CLAUDE.md` 
 
 ## Vision node service
 
+- Sat 22:20: at 29 Hz the node used ~2.9 of 4 cores and the Pi reached 84 °C with the fan at max, throttling to 1.5 GHz (the AI HAT on top traps the fan's air). Now capped: `--hand-hz` (default 19) limits vision/hand, the overhead MediaPipe and the webcam MediaPipe; 19.1 Hz measured. `pi_monitor.py [min] [every_s]` logs temperature, clock, throttling, node CPU and the vision/hand rate (/tmp/pi_monitor.log).
+
 - LIVE on the team broker (192.168.10.27) since Sat 20:55. Sat 20:50 check: E's supervisor sent `safety/state` RUN while no vision/hand existed at all, i.e. it ignored the 500 ms vision rule then; told the user to raise it with E.
 
 - `systemctl --user enable --now vision-node` / `disable --now` / `restart` / `status`; log `/tmp/vision-node.log`. Args in `vision/node.env`.
