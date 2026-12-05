@@ -58,7 +58,7 @@ cfg.enable_stream(rs.stream.color, 640, 480, rs.format.bgr8, 15)
 prof = p.start(cfg)
 scale = prof.get_device().first_depth_sensor().get_depth_scale() * 1000.0   # depth units -> mm
 intr = prof.get_stream(rs.stream.color).as_video_stream_profile().get_intrinsics()
-cx, cy = intr.ppx, intr.ppy
+cx, cy, fx, fy = intr.ppx, intr.ppy, intr.fx, intr.fy
 align = rs.align(rs.stream.color)
 
 def frames():
@@ -69,11 +69,36 @@ def frames():
 for _ in range(15): frames()
 base = np.median(np.stack([frames()[1] for _ in range(15)]), axis=0)
 base[base == 0] = np.nan
-z_mat = float(np.nanmedian(base))
-print(f"mat distance {z_mat:.0f} mm; {'dry run' if args.dry else f'broker {args.host}:{args.port}'}; topic {TOPIC}")
 
 def to_mat(pts_px):
     return cv2.perspectiveTransform(np.float32(pts_px).reshape(-1, 1, 2), H).reshape(-1, 2)
+
+def deproject(u, v, z):
+    """Pixel(s) + depth (mm) -> 3D camera-frame points (mm)."""
+    return np.stack([(np.asarray(u) - cx) / fx * z, (np.asarray(v) - cy) / fy * z, np.broadcast_to(z, np.shape(u))], axis=-1)
+
+# Mat plane in 3D from the empty-mat depth (works with the camera at an angle, unlike one mat distance).
+# Least-squares plane through the mat pixels, refit once without outliers (anything left on the mat).
+mat_px = cv2.perspectiveTransform(np.float32([[0, 0], [MAT_W, 0], [MAT_W, MAT_H], [0, MAT_H]]).reshape(-1, 1, 2), np.linalg.inv(H))
+mat_mask = np.zeros(base.shape, np.uint8); cv2.fillPoly(mat_mask, [np.int32(mat_px)], 1)
+vv, uu = np.nonzero((mat_mask > 0) & np.isfinite(base)); vv, uu = vv[::7], uu[::7]
+P = deproject(uu, vv, base[vv, uu])
+for _ in range(2):
+    c0 = P.mean(axis=0); n = np.linalg.svd(P - c0)[2][2]; n = n if n[2] < 0 else -n   # normal points up, towards the camera
+    resid = (P - c0) @ n
+    P = P[np.abs(resid) < 10]
+plane_n, plane_c = n, c0
+z_mat = float(np.nanmedian(base[mat_mask > 0]))
+tilt = float(np.degrees(np.arccos(abs(plane_n[2]))))
+print(f"mat plane: {z_mat:.0f} mm away (median), camera tilt {tilt:.0f} deg from straight down, fit rms {np.sqrt(np.mean(resid ** 2)):.1f} mm; "
+      f"{'dry run' if args.dry else f'broker {args.host}:{args.port}'}; topic {TOPIC}")
+
+def drop_to_mat(pts_px, z):
+    """Pixels of a raised part at depth z -> pixels of the mat point straight below it (removes parallax), and its height."""
+    X = deproject(pts_px[:, 0], pts_px[:, 1], np.full(len(pts_px), z))
+    h = (X - plane_c) @ plane_n                      # height above the mat, mm
+    Xm = X - h[:, None] * plane_n                    # straight down onto the plane
+    return np.c_[Xm[:, 0] / Xm[:, 2] * fx + cx, Xm[:, 1] / Xm[:, 2] * fy + cy], float(np.mean(h))
 
 def on_mat(cnt):
     """Contour centre (projected onto the mat plane) inside the marker rectangle + MAT_MARGIN_MM."""
@@ -106,10 +131,11 @@ try:
             rect = cv2.minAreaRect(c)
             blob = np.zeros(mask.shape, np.uint8); cv2.drawContours(blob, [c], -1, 255, -1)
             d = dep[blob > 0]; d = d[d > 0]
-            z = float(np.median(d)) if d.size else z_mat
-            height = max(0.0, z_mat - z)
-            k = z / z_mat                                   # parallax: project raised handle onto the mat plane
-            pts = np.array([[cx + (px - cx) * k, cy + (py - cy) * k] for px, py in cv2.boxPoints(rect)])
+            if d.size:
+                pts, height = drop_to_mat(cv2.boxPoints(rect), float(np.median(d)))
+                height = max(0.0, height)
+            else:
+                pts, height = cv2.boxPoints(rect), 0.0      # no depth: assume it lies on the mat
             mpts = to_mat(pts)
             centre = mpts.mean(axis=0)
             e1, e2 = mpts[1] - mpts[0], mpts[2] - mpts[1]

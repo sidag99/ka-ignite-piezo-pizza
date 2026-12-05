@@ -35,7 +35,7 @@ Owner: KD (GitHub `phoenix-kd`). Workstream C only; follow the root `CLAUDE.md` 
 | C5 overhead stand | open |
 | C6 thermal + table cam at hand-over spot | open |
 | C7 calibration (`calibrate.py`) | done Sat 18:00: `python calibrate.py 554 400` (tape: W 0→1 = 554 mm, H 0→3 = 400 mm). All 4 markers map within 0.6 mm. Camera still at an angle, not straight down; re-run if it moves |
-| C8 tools (`tools.py`) | runs on hardware at 5 Hz (dry run). Ignores blobs off the mat (MAT_MARGIN_MM 40) after false hits on pliers and the arm next to the mat. Not yet tested with taped tools; HSV ranges need tuning |
+| C8 tools (`tools.py`) | runs on hardware at 5 Hz (dry run). Ignores blobs off the mat (MAT_MARGIN_MM 40). Heights and parallax use a 3D mat plane fitted from depth at start-up (camera is tilted ~40°; one mat distance gave 38 mm for flat pliers, now ~3 mm). Sat 18:15 test: needle-nose pliers with red/black handles and no green tape are reported as `screwdriver` (one handle only) at (300, 236) mm; tape them green to be `tool3`. HSV ranges still untuned |
 | C9 accuracy | open |
 | C10 hands (`hands.py`) | not written; needs the hand-over spot's mat coordinates |
 | C11 fail-safe | `tools.py` exits on camera loss; same rule needed in `hands.py` |
