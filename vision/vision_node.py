@@ -1,4 +1,4 @@
-"""Vision node (C): owns the overhead RealSense and publishes vision/tools (5 Hz) and vision/hand (10 Hz).
+"""Vision node (C): owns the overhead RealSense and publishes vision/tools (5 Hz) and vision/hand (every frame, ~30 Hz).
 
 Run on the Pi from this folder (needs calib.json from calibrate.py; the camera must not move after calibration):
     python vision_node.py --host 192.168.10.27        publish to the broker on the Mac
@@ -27,7 +27,7 @@ ap.add_argument("--no-side", action="store_true", help="don't use the side camer
 ap.add_argument("--no-thermal", action="store_true", help="don't use the thermal camera")
 args = ap.parse_args()
 
-TOOLS_HZ, HAND_HZ = 5, 10
+TOOLS_HZ, HAND_HZ = 5, 30         # hands on every RealSense frame (30 fps); the contract asks for >= 10 Hz
 
 cam = Overhead()
 print(cam.info(), flush=True)
@@ -63,7 +63,7 @@ try:
         draw = col.copy() if (args.show or args.snap) else None
         hand_ran = False
         if hands and now >= next_hand:
-            next_hand = now + 1.0 / HAND_HZ
+            next_hand = now + 0.8 / HAND_HZ          # slack so frame jitter does not skip a frame
             send("vision/hand", hands.find(col, dep, draw))
             hand_ran = True
             if args.dry: print("  hand detail", hands.detail, flush=True)

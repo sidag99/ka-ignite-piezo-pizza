@@ -137,7 +137,7 @@ class HandFinder:
         self.lm = _landmarker()
         self.t0 = time.time()
         self.detail = {}
-        self._mp_job, self._mp_res, self._mp_last_t = None, None, None
+        self._mp_job, self._mp_res, self._mp_last_t, self._mp_first = None, None, None, None
         threading.Thread(target=self._mp_loop, daemon=True).start()
         self.side = SideCam(cam.W, cam.Hm) if side else None
         self.thermal = Thermal() if (thermal and self.side) else None   # thermal is checked against webcam hands
@@ -224,9 +224,10 @@ class HandFinder:
     def _mp_hands(self, col, dep, t_ms, draw):
         """Hand the frame to the MediaPipe thread; return its newest result (at most a frame or two old)."""
         self._mp_job = (col, dep, t_ms, time.time())
+        self._mp_first = self._mp_first or time.time()
         res = self._mp_res
         if res is None:
-            if time.time() - self.t0 > 5: raise RuntimeError("overhead MediaPipe gives no results")
+            if time.time() - self._mp_first > 3: raise RuntimeError("overhead MediaPipe gives no results")
             return []
         hands, pix, at = res
         if time.time() - at > MP_MAX_AGE_S:
