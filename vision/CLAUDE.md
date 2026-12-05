@@ -8,9 +8,11 @@ Owner: KD (GitHub `phoenix-kd`). Workstream C only; follow the root `CLAUDE.md` 
 - Python venv: `~/vision-venv` (created with `--system-site-packages`). `~/vision` is a symlink to `~/ka-ignite-piezo-pizza/vision`.
 - librealsense built from source with `-DFORCE_RSUSB_BACKEND=ON`, Python bindings copied into the venv. `rs-enumerate-devices` works.
 - RealSense D435F (serial 327122071982, FW 5.15.0.2) runs at USB 2.1 because of the cable; 640x480 @ 15 fps depth + colour works. Swap to a USB 3 cable when one is found.
-- Table camera (arm kit webcam): `/dev/video6` (RealSense owns `/dev/video0-5`); numbers can change, prefer `/dev/v4l/by-id/`.
+- Two identical KD-USB webcams (Sonix 2c7f:4a60). They share one USB ID, so `/dev/v4l/by-id/` shows only one of them and `/dev/videoN` numbers can swap on reboot. Use the by-path names (fixed per USB port; keep each webcam in its port). RealSense owns `/dev/video0-5`. As of Sat 17:30:
+  - Table camera (low view of the table and markers): `/dev/v4l/by-path/platform-xhci-hcd.0-usb-0:2:1.0-video-index0` (was `/dev/video8`).
+  - Gripper camera (looks between the jaws, on the arm's wrist): `/dev/v4l/by-path/platform-xhci-hcd.1-usb-0:1:1.0-video-index0` (was `/dev/video6`).
 - MLX90640 thermal: 5 V breakout on I2C bus 1, address 0x33. VIN pin 2/4 (5 V), GND pin 6, SDA pin 3, SCL pin 5. 400 kHz works.
-- AI HAT+ (Hailo-8): `hailo-all` installed. Detection demo works with `python basic_pipelines/detection.py --input /dev/video6` in `~/hailo-rpi5-examples` after symlinking the system `libyolo_hailortpp_post.so` to `/usr/local/hailo/resources/so/libyolo_hailortpp_postprocess.so` (the repo's C++ build fails against hailort 4.23). Optional (YOLO extra only).
+- AI HAT+ (Hailo-8): `hailo-all` installed. Detection demo works with `python basic_pipelines/detection.py --input /dev/video6` (then the table cam; now use the table cam's by-path name above) in `~/hailo-rpi5-examples` after symlinking the system `libyolo_hailortpp_post.so` to `/usr/local/hailo/resources/so/libyolo_hailortpp_postprocess.so` (the repo's C++ build fails against hailort 4.23). Optional (YOLO extra only).
 - Fan curve set in `/boot/firmware/config.txt` (fan from 40 °C); I2C enabled there too.
 - Display windows (`--show`, `*_live.py`) need VNC; SSH/VS Code for everything else. VS Code Remote-SSH on the Mac needs the macOS Local Network permission.
 
