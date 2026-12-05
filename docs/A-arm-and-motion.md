@@ -28,7 +28,7 @@ The arm is built, calibrated and moves from code on the Mac. A2–A4 and A10 are
 | A8 | `handover` taught by hand (`arm/teach_pose.py`), re-taught Sat 19:10 for the new layout: mat (88, 226, 55) mm, in `common/handover_spot.json`. No holder positions: there are no holders. |
 | A9 | `arm/arm_node.py`: `home` and `go_handover` work on the real arm (both lift to `upright` first). Fetching needs `pick_at` (A11), not written yet. |
 | A10 | Done on the real arm: STOP on the stop box froze `go_handover` within 0.05 s, torque on; a new command is refused while STOP is held. Also tested with `fake_bus.py` (`stop`, and killing it mid-move). 28 fake-arm tests pass. |
-| A15 | `dance` written (up to `upright`, wave, bow, sway, wrist spin, two claps, home), fake-arm tests pass. Not yet run on the real arm. |
+| A15 | `dance` written (17 keyframes from straight up, ~8 s, starts only from home), fake-arm tests pass. Ran once on the real arm; still to do: 5 in a row, STOP halfway. |
 | A6, A7, A11–A14 | Not started. A7 and A11 matter most now that tools lie on the mat. |
 
 What we learned:
@@ -37,7 +37,7 @@ What we learned:
 - The gripper is servo 8. Open it with 0.95, not 1: at 1 it strains against its end stop.
 - Moves longer than 8 s report "timeout" but still finish.
 - Saved poses in `arm/poses.json`: `rest` (tucked, safe to switch off), `upright` and `handover`.
-- Not yet tried on the real arm: gripper close inside the node, holding a tool, SLOW, the dance. Once a safety-signal gap over 300 ms was seen, which correctly held the arm.
+- Not yet tried on the real arm: gripper close inside the node, holding a tool, SLOW, the dance 5 times in a row or with STOP halfway. Once a safety-signal gap over 300 ms was seen, which correctly held the arm.
 
 ## The arm's software: NormaCore Station
 

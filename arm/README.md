@@ -16,7 +16,7 @@ Tasks: A1–A12 in the build plan. Code against `common/topics.md`; test alone w
 | A9 Two moves other parts can call | `arm_node.py`: `home` works on the real arm; `go_handover` works on the real arm (rest → handover in ~7 s, lands within 1°, under the real stop box + supervisor); fetching now needs `pick_at` (A11): there are no tool holders. |
 | A10 Obey the safety signal | Done on the real arm (5 Dec). Real stop box + E's supervisor: STOP pressed 1.8 s into `go_handover` froze the arm within 0.05 s (button → supervisor STOP → `result: fail`), torque on; with STOP held, a new command is refused. Also with `fake_bus.py`: `stop` and killing it mid-move. Plus 28 fake-arm tests. |
 | A8 Teach the fixed positions | `handover` re-taught by hand Sat 5 Dec 19:10 for the new camera and work-area layout (`teach_pose.py`); measured at mat (88, 226, 55) mm, saved in `common/handover_spot.json`. No holder positions needed: there are no tool holders. |
-| A15 Dance | `dance` action written (up to `upright`, small moves, back home), with fake-arm tests; no real-arm run recorded yet. |
+| A15 Dance | `dance` action written (`DANCE_KEYS`: 17 keyframes from straight up, ~8 s, starts only from home), with fake-arm tests. Ran once on the real arm; still to do: 5 in a row, STOP halfway. |
 | A6, A7, A11–A14 | Not started. |
 
 ## No tool holders
