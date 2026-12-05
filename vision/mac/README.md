@@ -2,6 +2,8 @@
 
 Plan doc (comments welcome): https://claude.ai/artifact/KYFkPSNZF8rskoSmW3RSYg
 
+**Open work for KD (C): see `FOR_KD.md`.**
+
 We have no coloured tape, so `tools.py`'s HSV colour masks can't name the tools. A vision model on the Mac
 names them instead. The Pi keeps the cameras, the depth geometry and hand detection; `vision/tools` keeps its
 exact payload and C still publishes it, so the orchestrator and arm need no change. The safety path
