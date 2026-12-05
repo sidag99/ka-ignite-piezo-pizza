@@ -231,3 +231,13 @@ Things to know:
 **Done when:** the full demo runs 5 times in a row (G3).
 
 - [ ] A14 done
+
+### A15 · Extra: a short dance (after G2, about an hour)
+
+**Do:** teach 4–5 poses with the leader arm and save them in `arm/poses.json`: a wave (shoulder up, wrist side to side), a bow (elbow down and back up), a wrist spin, two gripper "claps" (open and close), then home. Write `dance()` that plays them in order, about 10–15 s in all. Start it when `arm/cmd` says dance (E's brain sends it when someone picks dance on the stop box and presses GO, or says "dance").
+
+**Rules:** it obeys the safety signal like every move (STOP, a hand in the work area or a lost signal stops it at once). It starts only when the gripper is empty and the arm is home; otherwise report `result: fail` and E says "Put the tool back first." Keep every pose within the arm's normal reach, away from the person's side of the bench.
+
+**Done when:** the dance runs 5 times in a row, and pressing STOP halfway stops it at once.
+
+- [ ] A15 done

@@ -6,7 +6,7 @@ Dec 4, 2026 · @Siddharth Agarwal
 
 You're the glue and the brakes. You set up the network everyone needs first, build the stop button, write the safety code that can always stop the arm, set up the bench, and write the "brain" that runs the demo steps in order. You also run the team meetings at each gate.
 
-**Your parts:** Cudy router, switched power strip, the Pico, the small LED screen, 1 push button (get a second from the venue), building supplies (more from the venue), cables, powered USB hubs, ESD mat, the demo tools (check we have them: screwdriver set, flush cutter, pliers, wire stripper). You also need a **micro-USB cable** for the Pico (get one at the help desk).
+**Your parts:** Cudy router, switched power strip, the Pico, the small LED screen, 5 push buttons, building supplies (more from the venue), cables, powered USB hubs, ESD mat, the demo tools (check we have them: screwdriver set, flush cutter, pliers, wire stripper). You also need a **micro-USB cable** for the Pico (get one at the help desk).
 
 **Your folders:** `safety/`, `orchestrator/`, and the shared `common/` (only you change it).
 
@@ -69,14 +69,14 @@ If you fall behind, drop D8 (status screen) first, then D9: the keyboard works f
 
 **Do:**
 
-1. Design a small box with two button holes and a window for the OLED; send the file to B to print. Also a big red cap (about 30 mm) that sits over a small push button = STOP, and a smaller green cap = RESUME.
-2. Solder both buttons onto a piece of stripboard with a wire to each leg. Cover the joints with heat-shrink.
-3. Wire to the Pico 2 W with jumper wires: STOP button between GP14 and GND, RESUME between GP15 and GND. Small LED screen (if it's a 4-pin I2C screen): SDA → GP4, SCL → GP5, VCC → 3V3(OUT), GND → GND. Check its label first.
+1. Design a small box with five button holes and a window for the OLED; send the file to B to print. Also a big red cap (about 30 mm) that sits over a small push button = STOP, a smaller green cap = RESUME, and three plain caps = SELECT, GO and HOME. Keep STOP clearly the biggest.
+2. Solder all five buttons onto a piece of stripboard with a wire to each leg. Cover the joints with heat-shrink.
+3. Wire to the Pico 2 W with jumper wires: STOP button between GP14 and GND, RESUME between GP15 and GND, SELECT GP16, GO GP17, HOME GP18 (each to GND, internal pull-up on). Screen (Joy-IT SBC-OLED01 V2: 0.96" OLED, 128×64, SSD1306 chip, I2C): SDA → GP4, SCL → GP5, VCC → 3V3(OUT), GND → GND. Go by the labels printed on the board, not the pin order. In MicroPython install the driver (mpremote mip install ssd1306), then I2C(0, sda=Pin(4), scl=Pin(5)) and SSD1306\_I2C(128, 64, i2c); i2c.scan() should print \[60\] (address 0x3C). Layout: RUN or STOP at 3× size on top (draw each pixel of the 8×8 font as a 3×3 block), "> CUTTER" below in the normal font (16 characters fit), and a small last line such as "GO sent" or "press RESUME".
 4. Power the Pico with the micro-USB cable from a USB hub or power bank.
-5. Program it (MicroPython): join `piezo-pizza`, send `safety/estop` 5 times a second. Pressing STOP keeps sending "pressed" until RESUME is pressed. The screen shows RUN or STOP in big letters. Check our Pico is a Pico W (it has Wi-Fi; "W" is printed on the board). If it's a plain Pico, plug it into the Mac by USB and send the same messages over USB serial instead.
+5. Program it (MicroPython): join `piezo-pizza`, send `safety/estop` 5 times a second. Pressing STOP keeps sending "pressed" until RESUME is pressed. The screen shows RUN or STOP in big letters. SELECT steps through screwdriver → cutter → tool 3 → tidy → dance and shows the choice on the screen; GO sends that choice on voice/intent (the same messages as D's keyboard keys); HOME sends voice/intent home (ends the current job, not a safety stop). Add home and dance to common/topics.md. STOP and RESUME go to the safety code; the other three go through the brain, so they can never override a STOP, and GO does nothing while STOP is on. Build STOP and RESUME first. Check our Pico is a Pico W (it has Wi-Fi; "W" is printed on the board). If it's a plain Pico, plug it into the Mac by USB and send the same messages over USB serial instead.
 6. Hot-glue everything inside the box.
 
-**Done when:** 20 presses in a row each show up correctly.
+**Done when:** 20 presses in a row each show up correctly, and SELECT + GO fetches each tool, tidies and starts the dance.
 
 - [ ] E5 done
 
