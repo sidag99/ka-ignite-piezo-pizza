@@ -87,6 +87,13 @@ mosquitto_pub -t arm/cmd -m '{"action": "home"}'
 uvx --with paho-mqtt pytest arm/test_arm_node.py
 ```
 
+## Tuning the dance (A15)
+
+- The moves are `DANCE_KEYS` in `arm_node.py`: `(beat seconds, {motor: offset in rad}, jaws 0–1 or None)`, offsets from straight up facing forward. Motors: 1 base turn, 2 shoulder lean, 4 elbow, 5 forearm turn, 6 wrist bend, 7 wrist turn. Each keyframe is sent on the beat before the arm arrives, so shorter beats = smaller, quicker moves; longer beats = full range.
+- Speed `DANCE_SPEED` 1500 steps/s (the driver's maximum), `DANCE_ACCEL` 80 (max 100), climb `DANCE_CLIMB_SPEED` 800.
+- Before it moves, every keyframe and the path between keyframes is checked for joint limits and collisions; one that fails is left out and logged (`dance: leaving out keyframe …`). Checked against the model on 5 Dec: all 17 pass; lowest tool tip 20 cm above the table (the final pose), otherwise above 38 cm.
+- Safety as for every move: checked every 50 ms, STOP holds every motor at once (`result: fail`), SLOW = 30 % speed with the beats stretched.
+
 ## Scripts
 
 - `joint_test.py`: A4 test. Goes to `rest`, moves each joint ±10° and back, ends at `rest`. Dry run by default; `--execute` moves the arm.
