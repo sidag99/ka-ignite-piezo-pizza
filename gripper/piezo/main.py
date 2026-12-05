@@ -1,10 +1,18 @@
 # Piezo Pizza - gripper piezo node (Raspberry Pi Pico 2 W, MicroPython)
 #
 # Reads the DFRobot Piezo Disk Vibration Sensor V2 in the fixed gripper pad and sends
-#   gripper/piezo  {"level": int, "touch": bool, "press": bool, "ts"}   20x per second
-# level = highest reading in the last 50 ms (0..65535).
-# touch = any tap or press: above TOUCH_LEVEL for >= 15 ms (a single noise blip doesn't count).
-# press = a long one (squeeze / firm grip / pull): above TOUCH_LEVEL for >= 60 ms.
+#   gripper/piezo  {"level": int, "contact": bool, "touch": bool, "press": bool, "ts"}
+#   20x per second, AND straight away when contact/touch/press starts (no waiting).
+# level   = highest reading in the last 50 ms (0..65535).
+# contact = the jaws just touched something (light): above CONTACT_LEVEL for >= 10 ms.
+#           gripper.py stops closing on this for delicate things.
+# touch   = a tap or press: above TOUCH_LEVEL for >= 15 ms (a single noise blip doesn't count).
+# press   = a long one (squeeze / pull): above TOUCH_LEVEL for >= 60 ms.
+#
+# CALIBRATE contact (Thonny shows "max 1s: ..." every second):
+#   1. let the gripper open/close on AIR (nothing between the jaws) and move the arm
+#      -> the biggest "max 1s" you see is the noise.
+#   2. set CONTACT_LEVEL about 1.5x that noise (but under the touch level).
 #
 # Wiring (Pico chip up, USB at top):
 #   sensor green (signal) -> GP26 (right side, 10th pin from top)
@@ -29,10 +37,13 @@ BROKER = "192.168.10.27"
 PORT = 1883
 # -----------------------------------------------------------------------------------------------
 
+CONTACT_LEVEL = 1200    # light contact. Rest is under ~500. CALIBRATE (see top)
+CONTACT_SAMPLES = 2     # in a row, at 200 Hz = 10 ms -> contact
 TOUCH_LEVEL = 2500      # rest is under ~500, weakest short tap ~3000. Raise it if arm movement triggers it
 TOUCH_SAMPLES = 3       # in a row, at 200 Hz = 15 ms  -> touch
 PRESS_SAMPLES = 12      # in a row, at 200 Hz = 60 ms  -> press
-SAMPLE_MS = 5           # 200 readings per second
+SAMPLE_MS = 5           # 200 samples per second
+BURST = 8               # each sample = highest of 8 quick readings (catches short spikes)
 SEND_MS = 50            # 20 messages per second
 TOPIC = "gripper/piezo"
 
@@ -85,36 +96,61 @@ def connect():
 
 start_wifi()
 peak = 0
+peak_1s = 0
 above = 0
+above_c = 0
+contact = False
 touch = False
 press = False
 last_send = time.ticks_ms()
 last_retry = last_send
 last_blink = last_send
+last_show = last_send
+
+
+def send(now):
+    global client
+    msg = json.dumps({"level": peak, "contact": contact, "touch": touch, "press": press,
+                      "ts": time.time()})
+    if client:
+        try:
+            client.publish(TOPIC, msg)
+        except Exception as e:
+            print("send failed:", e)
+            client = None
+    if OFFLINE or touch or contact:
+        print(msg)                          # shows every contact/tap in Thonny
 
 while True:
     now = time.ticks_ms()
-    v = adc.read_u16()
+    v = 0
+    for _ in range(BURST):
+        v = max(v, adc.read_u16())
     peak = max(peak, v)
+    peak_1s = max(peak_1s, v)
+    above_c = above_c + 1 if v > CONTACT_LEVEL else 0
     above = above + 1 if v > TOUCH_LEVEL else 0
-    if above >= TOUCH_SAMPLES:
-        touch = True
-    if above >= PRESS_SAMPLES:
-        press = True
+    new = False                             # something just started -> send now, don't wait
+    if above_c == CONTACT_SAMPLES:
+        contact = new = True
+    if above == TOUCH_SAMPLES:
+        touch = new = True
+    if above == PRESS_SAMPLES:
+        press = new = True
+    contact = contact or above_c >= CONTACT_SAMPLES
+    touch = touch or above >= TOUCH_SAMPLES
+    press = press or above >= PRESS_SAMPLES
 
-    if time.ticks_diff(now, last_send) >= SEND_MS:
+    if new or time.ticks_diff(now, last_send) >= SEND_MS:
         last_send = now
-        msg = json.dumps({"level": peak, "touch": touch, "press": press, "ts": time.time()})
-        if client:
-            try:
-                client.publish(TOPIC, msg)
-            except Exception as e:
-                print("send failed:", e)
-                client = None
-        if OFFLINE or touch:
-            print(msg)                      # shows every tap in Thonny
-        led.value(0 if touch else (1 if client else led.value()))
-        peak, touch, press = 0, False, False
+        send(now)
+        led.value(0 if contact else (1 if client else led.value()))
+        peak, contact, touch, press = 0, False, False, False
+
+    if time.ticks_diff(now, last_show) >= 1000:
+        last_show = now
+        print("max 1s:", peak_1s)           # for calibrating CONTACT_LEVEL
+        peak_1s = 0
 
     if not OFFLINE and client is None and time.ticks_diff(now, last_retry) > 3000:
         last_retry = now
