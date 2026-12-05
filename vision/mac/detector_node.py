@@ -42,8 +42,9 @@ EMPTY = "empty"                                 # gripper only: nothing between 
 CLASSES = ["screwdriver", "pliers", "wire cutter", "pencil", "pen", "lip balm", "chapstick", "small tube",
            "forceps", "tweezers", "scissors", "tool"]   # what YOLO-World looks for; names come from refs/
 
-BOX_CONF = 0.10          # YOLO-World scores are low for these classes; naming does the real filtering
+BOX_CONF = 0.04          # low: the forceps score 0.05. Junk boxes are named "empty" by refs/overhead/empty
 MAX_BOX_FRAC = 0.25      # a box over a quarter of the picture is the mat or the table, not a tool
+INSIDE_FRAC = 0.7        # a box this much inside a bigger box is part of that item (a pliers handle), not an item
 NAME_SIM = 0.80          # cosine similarity to the nearest reference photo, below = not one of ours
 CROP_PAD = 0.15          # crop a little past the box so the whole tool is in the reference
 REF_TURNS = tuple(range(0, 360, 45))   # each overhead reference photo is compared at these turns
@@ -144,6 +145,25 @@ def turn(bgr: np.ndarray, deg: float) -> np.ndarray:
     return cv2.warpAffine(bgr, M, (s, s), borderMode=cv2.BORDER_REPLICATE)
 
 
+def parts_dropped(boxes: list) -> list:
+    """Drop boxes that lie mostly inside a bigger box: YOLO-World also boxes one handle of a pliers."""
+    def area(b):
+        return max(0.0, b[2] - b[0]) * max(0.0, b[3] - b[1])
+    keep = []
+    for b in boxes:
+        inside = False
+        for o in boxes:
+            if o is b or area(o) <= area(b):
+                continue
+            ix = max(0.0, min(b[2], o[2]) - max(b[0], o[0])) * max(0.0, min(b[3], o[3]) - max(b[1], o[1]))
+            if ix >= INSIDE_FRAC * area(b):
+                inside = True
+                break
+        if not inside:
+            keep.append(b)
+    return keep
+
+
 def crop(bgr: np.ndarray, box) -> np.ndarray:
     x0, y0, x1, y1 = box[:4]
     h, w = bgr.shape[:2]
@@ -167,7 +187,7 @@ class Detector:
         print(f"models loaded on {DEV} in {time.time() - t:.1f} s")
 
     def overhead(self, bgr: np.ndarray) -> list[dict]:
-        boxes = self.finder.boxes(bgr)
+        boxes = parts_dropped(self.finder.boxes(bgr))
         names = self.namer.name("overhead", [crop(bgr, b) for b in boxes])
         best: dict[str, dict] = {}                       # one box per tool id (so at most 6): the most similar
         for b, (n, s) in zip(boxes, names):
