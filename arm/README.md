@@ -17,7 +17,11 @@ Tasks: A1–A12 in the build plan. Code against `common/topics.md`; test alone w
 | A10 Obey the safety signal | Done on the real arm (5 Dec). Real stop box + E's supervisor: STOP pressed 1.8 s into `go_handover` froze the arm within 0.05 s (button → supervisor STOP → `result: fail`), torque on; with STOP held, a new command is refused. Also with `fake_bus.py`: `stop` and killing it mid-move. Plus 28 fake-arm tests. |
 | A8 Teach the fixed positions | `handover` re-taught by hand Sat 5 Dec 19:10 for the new camera and work-area layout (`teach_pose.py`); measured at mat (88, 226, 55) mm, saved in `common/handover_spot.json`. No holder positions needed: there are no tool holders. |
 | A15 Dance | `dance` action written (`DANCE_KEYS`: 17 keyframes from straight up, ~8 s, starts only from home), with fake-arm tests. Ran once on the real arm; still to do: 5 in a row, STOP halfway. |
-| A6, A7, A11–A14 | Not started. |
+| A7 Arm base on the mat | Measured Sat 5 Dec 21:40 with `measure_base.py`: base axis at mat (307, 491) mm, facing −89.6° (91 mm beyond the marker 2–3 edge, facing into the mat), in `common/arm_base.json`. Markers 2 (head vertical) and 3 (27° off vertical: too far); fit error 4.7 mm; the three tries agreed within 7 mm. Markers 0 and 1 are out of reach (~49 cm). Touch with the head **vertical**: a slanted head touches with a jaw corner, not the tool point. The model reads ~1.5 % long at full stretch. |
+| A11 Pick a tool lying anywhere | `pick_at` written (Sat 5 Dec 20:20), fake-arm tests only: C's mat mm → arm frame (`arm_base.json`) → IK, gripper pointing down, jaws across the tool. All IK solved before moving. Model reach check: grips 10–22 cm from the base work in every direction tested; at 24 cm the approach height doesn't. **Not tried on the real arm.** |
+| A12 Put a tool back | `place_in_holder` = put down at `common/drop_spot.json` by IK (no taught pose needed). Waits for the drop spot. Fake-arm tests only. |
+| A13 One retry | In `pick_at`: the jaws stop short on a tool (`stalled`); closing fully = missed → open, up, down, close again, then `result: fail`. Uses the jaw servo itself, not B's `holding`. |
+| A6, A14 | Not started. |
 
 ## No tool holders
 
@@ -67,11 +71,11 @@ Teach a pose by hand: `teach_pose.py release` (from rest, the arm goes limp), mo
 
 Listens on `arm/cmd`, reports `arm/status` at 10 Hz and when an action ends. It moves only while the latest `safety/state` is RUN or SLOW and younger than 300 ms; SLOW (or `"speed": "slow"`) = 30% speed. If the signal turns STOP, goes stale or stops coming mid-move, every motor holds where it is (torque stays on, the jaws don't open) and the action reports `result: fail`.
 
-- Actions: `home` (pose `home`, else `rest`), `go_handover` (`handover`), `dance` (A15), `pick_from_holder` / `place_in_holder` (`above_<tool>`, `in_<tool>`; unused now that there are no holders). An action whose positions aren't in `poses.json` yet fails at once without moving. `pick_at` (A11) isn't written yet.
+- Actions: `home` (pose `home`, else `rest`), `go_handover` (`handover`), `dance` (A15), `pick_at` (A11, below), `place_in_holder` (A12: put down at the drop spot), `pick_from_holder` (unused: no holders). An action whose positions aren't in `poses.json` yet fails at once without moving.
 - `home` first lifts to `upright` (so the gripper doesn't drag on the table), then lowers to home at 90% speed. `go_handover` also lifts to `upright` first, so the tool is held high on the way. Both skip the lift when the arm is already at the target. `place_in_holder` and `dance` end the same way home.
 - Publishes `arm/joints` at 10 Hz (9 points, base to tool tip) for the status screen's 3D arm. Display only.
 - Every arm move is checked for collisions and joint limits in the model first.
-- The gripper is driven here (open 0.95, close 0.2) only until B's `close_gentle` takes over.
+- The gripper is driven here: open 0.95; `pick_at` closes fully and stops on the tool, then eases off by 0.05. B's node takes over at the hand-over (`release_on_tug`).
 - One action at a time: `arm/cmd` messages that arrive while busy are ignored.
 - Bench testing only: `--allow-goto` also accepts `{"action": "goto", "pose": "<name>"}` (not in the contract; off by default).
 
@@ -84,8 +88,29 @@ uvx --with paho-mqtt python arm/arm_node.py --fake-arm
 python common/fake_bus.py --fake safety
 mosquitto_pub -t arm/cmd -m '{"action": "home"}'
 # tests (fake arm)
-uvx --with paho-mqtt pytest arm/test_arm_node.py
+uvx --with paho-mqtt pytest arm/test_arm_node.py arm/test_pick.py
 ```
+
+## Picking from the camera (A7, A11–A13)
+
+1. **A7, once per bench layout** (arm or mat moved = again). Arm at rest, then release it and touch 2–3 marker centres with the closed jaw tips:
+   ```bash
+   uv run --project norma-core/software/station/examples/elrobot-ik-api python arm/teach_pose.py release
+   uv run --project norma-core/software/station/examples/elrobot-ik-api python arm/measure_base.py 2 3 1 --save
+   uv run --project norma-core/software/station/examples/elrobot-ik-api python arm/measure_base.py --check
+   ```
+   Step by step (someone else holds the arm): `measure_base.py --touch 2`, `--touch 3`, then `--fit --save` (`--clear` starts over). Torque back on where the arm is: `teach_pose.py hold`. Bring it back to rest *before* `hold`, or send `home` after.
+   Fit error per marker should be under ~10 mm. `--save` writes `common/arm_base.json` (E commits it). Restart the arm node and C's `vision_node.py` afterwards (C uses it for `dist_mm`).
+2. **Dry pick, no motion:** with the node running on the real arm, an unreachable or colliding spot fails before anything moves, and the log line `pick_at mat (...) -> arm (...)` shows the conversion. Check that against a ruler before the first real pick.
+3. **First real pick:** stop box in hand, `SLOW` on, tool about 15 cm in front of the base:
+   ```bash
+   mosquitto_pub -h localhost -t arm/cmd -m '{"action": "pick_at", "tool": "screwdriver", "x_mm": 300, "y_mm": 100, "z_mm": 12, "yaw_deg": 0, "speed": "slow"}'
+   ```
+   Or the whole flow: orchestrator + `vision_node.py` running, then `fetch screwdriver`.
+
+Knobs at the top of `arm_node.py`: `MIN_GRIP_Z_M` (8 mm: lowest the jaw tips go), `GRIP_BELOW_TOP_M` (grip 10 mm under the top C reports), `APPROACH_M` (come down the last 50 mm straight; 35 or 25 mm at the edge of reach), `APPROACH_FACTOR` (that last bit at 40 % speed), `GRIP_SHUT` (0.17: where the padded jaws meet) and `GRIP_EMPTY_BELOW` (under 0.20 open after a close = missed; check each tool stalls above it). In `mat_frame.py`: `JAW_ACROSS_DEG` = 90 (jaws open across the tool's long axis; set 0 if they come down along it).
+
+Keep tools within ~22 cm of the base (24 cm with the lower approach): on the mat (base at 307, 491) that's roughly y > 270 mm, x 120–500 mm. Further out the IK refuses and `pick_at` fails without moving; the orchestrator says the tool is too far.
 
 ## Tuning the dance (A15)
 

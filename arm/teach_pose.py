@@ -5,6 +5,7 @@
     record NAME    while you hold the arm in place: save its joints as NAME, then torque back on,
                    holding exactly where it is (the goal is set to the present position first,
                    so nothing jumps).
+    hold           torque back on, holding exactly where the arm is now (goal = present first, nothing jumps).
     show           print the current joints and tool position, change nothing.
 
     uv run --project norma-core/software/station/examples/elrobot-ik-api python arm/teach_pose.py release
@@ -43,7 +44,7 @@ async def fresh_bus(svc, client, settings):
 
 async def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("cmd", choices=["release", "record", "show"])
+    ap.add_argument("cmd", choices=["release", "record", "hold", "show"])
     ap.add_argument("name", nargs="?")
     ap.add_argument("--note", default="")
     args = ap.parse_args()
@@ -68,6 +69,13 @@ async def main() -> int:
             await asyncio.sleep(0.5)
             bus = await fresh_bus(svc, client, settings)
             print("torque on motors 1-7:", [bus.motor(m).torque_enabled for m in ARM_MOTORS], "(should be all False)")
+            return 0
+
+        if args.cmd == "hold":
+            await client.send_commands([goal_command(ARM_ID, here), torque_command(ARM_ID, ARM_MOTORS, True)])
+            await asyncio.sleep(0.5)
+            bus = await fresh_bus(svc, client, settings)
+            print("torque on motors 1-7:", [bus.motor(m).torque_enabled for m in ARM_MOTORS], "(should be all True)")
             return 0
 
         angles = svc._current_angles(bus)

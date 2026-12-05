@@ -9,6 +9,13 @@ Named positions come from arm/poses.json (joint angles, taught by hand or with t
     home (falls back to rest), handover, above_<tool>, in_<tool>, upright (dance)
 An action whose positions are not taught yet fails at once without moving.
 
+pick_at (A11 + A13): the tool's mat position from C (x_mm, y_mm, z_mm, yaw_deg) -> arm frame with
+common/arm_base.json (A7, see measure_base.py) -> IK solves for "above" and "down" with the gripper pointing
+straight down and the jaws across the tool, all before the arm moves (unreachable = fail, nothing moved).
+Then: up to upright, jaws open, above, slowly down, close; the jaws stop short on the tool ("stalled") or
+close fully (missed: open, up, down again, one more try, then fail); ease off a little; straight back up.
+place_in_holder (A12, no holders): the same way down at common/drop_spot.json, jaws open, up, home.
+
 dance (A15): fast climb to straight up facing forward (nothing sweeps over the bench), then a flowing
 groove streamed on the beat, several joints at once (DANCE_KEYS): body sway, snake wave, nod-and-clap,
 big spin, a pose; then home. The moves are small offsets from
@@ -34,6 +41,8 @@ import math
 import time
 from pathlib import Path
 
+from mat_frame import jaw_yaws, load_arm_base, load_drop_spot, mat_to_arm
+
 POSES_FILE = Path(__file__).with_name("poses.json")
 ARM_ID = "5B61034636"
 ARM_MOTORS = (1, 2, 3, 4, 5, 6, 7)  # 8 is the gripper
@@ -54,6 +63,20 @@ def skeleton_points(model, angles: list[float]) -> list[list[float]]:
     from elrobot_ik.kinematics.transforms import urdf_to_world
     model.set_angles(angles)
     return [[round(float(v), 4) for v in urdf_to_world(model.frame_urdf(f))[:3, 3]] for f in SKELETON]
+# pick_at (A11) and the put-down at the drop spot (A12): all heights are of the tool point (the closed jaws' tip
+# edge) above the mat, metres. The gripper points straight down.
+MIN_GRIP_Z_M = 0.008      # never lower than this: the jaw tips would scrape the mat
+MAX_GRIP_Z_M = 0.04
+GRIP_BELOW_TOP_M = 0.01   # grip this far below the top C reports (z_mm), so the jaws reach around the handle
+APPROACH_M = (0.05, 0.035, 0.025)   # go this high above the grip first, then straight down; lower ones only
+                                    # where the arm can't hover higher (the edge of reach, 22-24 cm out)
+APPROACH_FACTOR = 0.4     # the last bit down: 40% of normal speed
+MAX_REACH_M = 0.26        # quick refusal; the IK has the final say (about 0.24 m with the gripper down)
+GRIP_CLOSE_TARGET = 0.0   # close fully: "stalled" on the way = the jaws met the tool
+GRIP_SHUT = 0.17          # the jaws meet here (grip pads fitted Sat 5 Dec: measured stall at 0.172, not 0)
+GRIP_EMPTY_BELOW = GRIP_SHUT + 0.03   # jaws closer than this after the close: nothing between them
+GRIP_RELIEVE = 0.05       # after a stalled close, back off this much so the servo doesn't strain (IK API advice)
+PLACE_Z_M = 0.03          # release the tool this high above the mat at the drop spot
 HOME_DOWN_FACTOR = 0.9    # the last bit down to home: 90% of normal speed (was 30%, too slow; Sat 5 Dec)
 HOME_TOLERANCE_RAD = 0.05  # ~3 deg: already at home, skip the trip up to upright
 
@@ -158,6 +181,23 @@ class StationMover:
     def gripper_angle(self, fraction: float) -> float:
         return self.svc._gripper_angle(fraction)
 
+    def gripper_fraction(self) -> float:
+        return self.svc._gripper_fraction(self.current()[7])
+
+    def solve_tcp(self, xyz: tuple[float, float, float], jaw_yaw: float, seed: list[float]) -> tuple[list[float] | None, str | None]:
+        """Joint angles that put the tool point at xyz (arm frame, m) pointing straight down, the jaws opening
+        along jaw_yaw (rad, 0 = forward). Solve only, nothing moves. Returns (angles, None), or (None, why) if
+        out of reach, or (angles, why) if the way there from seed hits a joint limit or a collision.
+        Runs on the event loop on purpose: the placo model is shared with arm/joints (display)."""
+        from elrobot_ik.kinematics.transforms import make_transform, rpy_to_rotation
+        T = make_transform(rpy_to_rotation(-math.pi / 2, 0.0, jaw_yaw), xyz)
+        res = self.svc.solver.solve_pose(T, list(seed), accept=self.svc._collision_free)
+        if not res.reachable:
+            return None, f"out of reach ({res.position_error * 1000:.0f} mm off)"
+        angles = [float(a) for a in res.angles]
+        angles[7] = seed[7]
+        return angles, self.segment_problem(list(seed), angles)
+
     def path_problem(self, target: list[float]) -> str | None:
         return self.segment_problem(self.current(), target)
 
@@ -216,6 +256,8 @@ class FakeMover:
         self.move_time_s, self.verbose = move_time_s, verbose
         self.log: list[tuple] = []
         self._held = asyncio.Event()
+        # what each full close of the jaws meets: "tool" (stops at 0.25 open, "stalled") or "nothing"
+        self.closes: list[str] = []
 
     def current(self) -> list[float]:
         return list(self.angles)
@@ -232,6 +274,16 @@ class FakeMover:
 
     def gripper_angle(self, fraction: float) -> float:
         return fraction * 2.2
+
+    def gripper_fraction(self) -> float:
+        return self.angles[7] / 2.2
+
+    def solve_tcp(self, xyz, jaw_yaw: float, seed: list[float]):
+        """Pretend IK: reaches 0.22 m from the base; the angles just encode the target (for tests)."""
+        self.log.append(("solve", tuple(round(v, 4) for v in xyz), round(jaw_yaw, 3)))
+        if math.hypot(xyz[0], xyz[1]) > 0.22:
+            return None, "out of reach"
+        return [xyz[0], xyz[1], xyz[2], jaw_yaw, 0.0, 0.0, 0.0, seed[7]], None
 
     def path_problem(self, target: list[float]) -> str | None:
         return None
@@ -257,6 +309,10 @@ class FakeMover:
         except asyncio.TimeoutError:
             for m, a in angles.items():
                 self.angles[m - 1] = a
+            if set(angles) == {8} and angles[8] < self.gripper_angle(GRIP_EMPTY_BELOW):  # a full close
+                if (self.closes.pop(0) if self.closes else "tool") == "tool":
+                    self.angles[7] = self.gripper_angle(0.25)
+                    return "stalled"
             return "reached"
 
     async def set_speed(self, speed: int) -> None:
@@ -277,8 +333,11 @@ def load_poses(path: Path = POSES_FILE) -> dict[str, list[float]]:
 
 
 class ArmNode:
-    def __init__(self, mover, poses: dict[str, list[float]], publish, clock=time.monotonic, allow_goto: bool = False):
+    def __init__(self, mover, poses: dict[str, list[float]], publish, clock=time.monotonic, allow_goto: bool = False,
+                 base: dict | None = None, drop_spot: dict | None = None):
         self.mover, self.poses, self.publish, self.clock = mover, poses, publish, clock
+        self.base = base            # common/arm_base.json (A7): needed by pick_at
+        self.drop_spot = drop_spot  # common/drop_spot.json: where place_in_holder puts a tool down
         self.allow_goto = allow_goto  # bench testing only: {"action": "goto", "pose": name}
         self.dance_tempo = 1.0        # beat length multiplier (tests make it tiny)
         self.gate = SafetyGate()
@@ -340,9 +399,10 @@ class ArmNode:
         if action == "pick_from_holder":
             return [("grip", GRIP_OPEN), ("pose", f"above_{tool}"), ("pose", f"in_{tool}"),
                     ("grip", GRIP_CLOSED_DEFAULT), ("pose", f"above_{tool}")]
+        if action == "pick_at":
+            return self._pick_steps(cmd)
         if action == "place_in_holder":
-            return [("pose", f"above_{tool}"), ("pose", f"in_{tool}"), ("grip", GRIP_OPEN),
-                    ("pose", f"above_{tool}")] + self._home_steps()
+            return self._place_steps()
         if action == "dance":
             if "upright" not in self.poses:
                 return [("pose", "upright")]          # fails at once: not taught
@@ -359,6 +419,66 @@ class ArmNode:
         if action == "goto" and self.allow_goto:
             return [("pose", str(cmd.get("pose")))]
         raise StopMove(f"action {action!r} not implemented yet")
+
+    # ---- pick_at (A11, A13) and put down at the drop spot (A12) ----
+    def _via_upright(self) -> tuple[list[tuple[str, object]], list[float]]:
+        """Lift to upright first unless already there (nothing sweeps low over the bench), and the angles
+        the arm will start from after that."""
+        if "upright" in self.poses and not self._near("upright"):
+            start = list(self.poses["upright"])
+            start[7] = self.mover.current()[7]
+            return [("pose", "upright")], start
+        return [], self.mover.current()
+
+    def _solve_down(self, name: str, xy: tuple[float, float], z_low: float,
+                    yaws: list[float], start: list[float]) -> None:
+        """Solve <name>_above and <name>_down (gripper pointing down) into self.poses before anything moves.
+        Tries each approach height (highest first) with each jaw direction. StopMove if none works."""
+        dist = math.hypot(*xy)
+        if dist > MAX_REACH_M:
+            raise StopMove(f"{dist * 100:.0f} cm from the arm base: out of reach (about 20 cm)")
+        problems = []
+        for rise in APPROACH_M:
+            for yaw in yaws:
+                above, why = self.mover.solve_tcp((xy[0], xy[1], z_low + rise), yaw, start)
+                if above is not None and why is None:
+                    down, why = self.mover.solve_tcp((xy[0], xy[1], z_low), yaw, above)
+                    if down is not None and why is None:
+                        self.poses[f"{name}_above"], self.poses[f"{name}_down"] = above, down
+                        return
+                problems.append(f"{rise * 1000:.0f} mm up, jaws {math.degrees(yaw):.0f} deg: {why}")
+        raise StopMove(f"can't reach ({xy[0] * 1000:.0f}, {xy[1] * 1000:.0f}) mm: " + "; ".join(problems))
+
+    def _pick_steps(self, cmd: dict) -> list[tuple[str, object]]:
+        """pick_at: up, jaws open, above the tool, slowly down, close (one retry), straight back up."""
+        if self.base is None:
+            raise StopMove("common/arm_base.json not measured yet (A7)")
+        try:
+            x, y, z, yaw = (float(cmd[k]) for k in ("x_mm", "y_mm", "z_mm", "yaw_deg"))
+        except (KeyError, TypeError, ValueError):
+            raise StopMove("pick_at needs x_mm, y_mm, z_mm and yaw_deg")
+        xa, ya, za = mat_to_arm(x, y, z, self.base)
+        grip_z = min(max(za - GRIP_BELOW_TOP_M, MIN_GRIP_Z_M), MAX_GRIP_Z_M)
+        route, start = self._via_upright()
+        self._solve_down("_pick", (xa, ya), grip_z, jaw_yaws(yaw, self.base), start)
+        print(f"  pick_at mat ({x:.0f}, {y:.0f}) mm, yaw {yaw:.0f} deg -> arm ({xa * 1000:.0f}, {ya * 1000:.0f}) mm, "
+              f"grip at z {grip_z * 1000:.0f} mm", flush=True)
+        return route + [("grip", GRIP_OPEN), ("pose", "_pick_above"), ("approach", "_pick_down"),
+                        ("close", "_pick"), ("pose", "_pick_above")]
+
+    def _place_steps(self) -> list[tuple[str, object]]:
+        """place_in_holder (no holders): put the tool held down at the drop spot, then home."""
+        if self.drop_spot is None:
+            raise StopMove("common/drop_spot.json not measured yet")
+        if self.base is None:
+            raise StopMove("common/arm_base.json not measured yet (A7)")
+        xa, ya, _ = mat_to_arm(self.drop_spot["x_mm"], self.drop_spot["y_mm"], 0.0, self.base)
+        route, start = self._via_upright()
+        self._solve_down("_place", (xa, ya), PLACE_Z_M, [0.0, math.pi / 2, -math.pi / 2], start)
+        steps = route + [("pose", "_place_above"), ("approach", "_place_down"), ("grip", GRIP_OPEN),
+                         ("pose", "_place_above")]
+        home = "home" if "home" in self.poses else "rest"
+        return steps + ([("pose", "upright")] if "upright" in self.poses else []) + [("slow_pose", home)]
 
     def _home_steps(self) -> list[tuple[str, object]]:
         """Up to upright first, then slowly down to home: going straight there drags the gripper on the table.
@@ -377,8 +497,10 @@ class ArmNode:
     async def _run(self, cmd: dict) -> None:
         try:
             steps = self._plan(cmd)
-            missing = [n for kind, n in steps if kind in ("pose", "slow_pose", "dance_pose", "dance_climb")
+            missing = [n for kind, n in steps if kind in ("pose", "slow_pose", "approach", "dance_pose", "dance_climb")
                        and n not in self.poses]
+            if cmd.get("action") in ("pick_at", "place_in_holder"):
+                await asyncio.sleep(0.15)  # the IK solves blocked the loop: let the newest safety/state arrive
             if missing:
                 raise StopMove(f"positions not taught yet: {', '.join(missing)}")
             slow_asked = cmd.get("speed") == "slow"
@@ -429,13 +551,16 @@ class ArmNode:
     async def _step(self, kind: str, arg, slow_asked: bool) -> None:
         if not self.gate.allows(self.clock()):
             raise StopMove(f"safety: {self.gate.why_not(self.clock())}")
-        factor_asked = HOME_DOWN_FACTOR if kind == "slow_pose" else 1.0  # the last bit down to home: a bit slower
+        factor_asked = {"slow_pose": HOME_DOWN_FACTOR, "approach": APPROACH_FACTOR}.get(kind, 1.0)
         if kind == "dance_flow":
             await self._dance_flow(slow_asked)
             return
+        if kind == "close":
+            await self._close(arg, slow_asked)
+            return
         base = {"dance_pose": DANCE_SPEED, "dance_climb": DANCE_CLIMB_SPEED}.get(kind, NORMAL_SPEED)
         accel = DANCE_ACCEL if kind.startswith("dance") else ACCEL
-        if kind in ("pose", "slow_pose", "dance_pose", "dance_climb"):
+        if kind in ("pose", "slow_pose", "approach", "dance_pose", "dance_climb"):
             target = list(self.poses[arg])
             target[7] = self.mover.current()[7]  # the jaws keep their opening while the arm moves
             problem = self.mover.path_problem(target)
@@ -449,7 +574,15 @@ class ArmNode:
             goals = {8: float(arg)}
         else:
             goals = {8: self.mover.gripper_angle(arg)}
+        status = await self._drive(goals, slow_asked, factor_asked, base, accel)
+        if status not in ("reached", "stalled", "timeout"):  # timeout: still finishing a long move
+            raise StopMove(f"{kind} {arg}: {status}")
 
+    async def _drive(self, goals: dict[int, float], slow_asked: bool, factor_asked: float = 1.0,
+                     base: int = NORMAL_SPEED, accel: int = ACCEL) -> str:
+        """One move, watched every 50 ms: the safety gate closing holds the arm and fails the action."""
+        if not self.gate.allows(self.clock()):
+            raise StopMove(f"safety: {self.gate.why_not(self.clock())}")
         speed = self._speed(slow_asked, factor_asked, base)
         move = asyncio.ensure_future(self.mover.move(goals, speed, accel))
         while not move.done():
@@ -464,9 +597,25 @@ class ArmNode:
             if new_speed != speed:  # RUN <-> SLOW mid-move
                 speed = new_speed
                 await self.mover.set_speed(speed)
-        status = move.result()
-        if status not in ("reached", "stalled", "timeout"):  # timeout: still finishing a long move
-            raise StopMove(f"{kind} {arg}: {status}")
+        return move.result()
+
+    async def _close(self, name: str, slow_asked: bool) -> None:
+        """Close the jaws on the tool. They stop short ("stalled") on a tool; closing all the way means they
+        missed: open, go back up, come down again and try once more (A13), then fail."""
+        for attempt in (1, 2):
+            status = await self._drive({8: self.mover.gripper_angle(GRIP_CLOSE_TARGET)}, slow_asked)
+            opening = self.mover.gripper_fraction()
+            if status == "stalled" and opening >= GRIP_EMPTY_BELOW:
+                # holding: ease off a little so the servo doesn't strain against the handle
+                await self._drive({8: self.mover.gripper_angle(min(opening + GRIP_RELIEVE, GRIP_OPEN))}, slow_asked)
+                print(f"  gripped (jaws at {opening:.2f})", flush=True)
+                return
+            print(f"  close {attempt}: nothing in the jaws ({status}, jaws at {opening:.2f})", flush=True)
+            if attempt == 2:
+                raise StopMove("nothing in the jaws after 2 tries")
+            await self._step("grip", GRIP_OPEN, slow_asked)
+            await self._step("pose", f"{name}_above", slow_asked)
+            await self._step("approach", f"{name}_down", slow_asked)
 
 
 async def watchdog(node: ArmNode) -> None:
@@ -500,7 +649,10 @@ async def main() -> None:
     def publish(topic: str, payload: dict) -> None:
         client.publish(topic, json.dumps(payload))
 
-    node = ArmNode(mover, load_poses(), publish, allow_goto=args.allow_goto)
+    base, drop = load_arm_base(), load_drop_spot()
+    node = ArmNode(mover, load_poses(), publish, allow_goto=args.allow_goto, base=base, drop_spot=drop)
+    print("arm base on the mat:", base or "NOT MEASURED (A7): pick_at will fail",
+          "| drop spot:", drop or "not measured: place_in_holder will fail")
     client.on_connect = lambda c, *_: c.subscribe([("safety/state", 0), ("arm/cmd", 1)])
     client.on_message = lambda c, u, m: loop.call_soon_threadsafe(node.on_message, m.topic, m.payload)
     client.connect(args.host, args.port)
