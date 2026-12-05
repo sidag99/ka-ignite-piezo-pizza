@@ -13,10 +13,14 @@ Tasks: A1–A12 in the build plan. Code against `common/topics.md`; test alone w
 | A3 Set up the Mac | Done: Station app + IK API run on the Mac. |
 | A4 Move every joint from code | Done: `joint_test.py`, all 7 joints + gripper. |
 | A5 Off switch | Not yet: arm is on its 12 V adapter, waiting for E's switched strip. |
-| A9 Two moves other parts can call | `arm_node.py`: `home` works on the real arm; `go_handover` works on the real arm (rest → handover in ~7 s, lands within 1°, under the real stop box + supervisor); `pick_from_holder` waits for the holder positions (A8). |
+| A9 Two moves other parts can call | `arm_node.py`: `home` works on the real arm; `go_handover` works on the real arm (rest → handover in ~7 s, lands within 1°, under the real stop box + supervisor); fetching now needs `pick_at` (A11): there are no tool holders. |
 | A10 Obey the safety signal | Done on the real arm (5 Dec). Real stop box + E's supervisor: STOP pressed 1.8 s into `go_handover` froze the arm within 0.05 s (button → supervisor STOP → `result: fail`), torque on; with STOP held, a new command is refused. Also with `fake_bus.py`: `stop` and killing it mid-move. Plus 18 fake-arm tests. |
-| A8 Teach the fixed positions | `handover` taught by hand (5 Dec, `teach_pose.py`). Holder positions wait for E's holders. |
+| A8 Teach the fixed positions | `handover` taught by hand (5 Dec, `teach_pose.py`). No holder positions needed: there are no tool holders. |
 | A6, A7, A11–A15 | Not started. |
+
+## No tool holders
+
+**No tool holders (decided Sat 5 Dec).** Tools lie on the mat and C's camera says where. The arm fetches with `pick_at` (A11) at the camera's position, then `go_handover`. `pick_from_holder`, the holder positions and `common/holders.json` are no longer used. Tidy needs a drop spot instead of holders; the team hasn't picked one yet. Tools must lie within the arm's reach, about 20 cm from its base with the gripper pointing down.
 
 ## The arm
 
@@ -62,7 +66,7 @@ Teach a pose by hand: `teach_pose.py release` (from rest, the arm goes limp), mo
 
 Listens on `arm/cmd`, reports `arm/status` at 10 Hz and when an action ends. It moves only while the latest `safety/state` is RUN or SLOW and younger than 300 ms; SLOW (or `"speed": "slow"`) = 30% speed. If the signal turns STOP, goes stale or stops coming mid-move, every motor holds where it is (torque stays on, the jaws don't open) and the action reports `result: fail`.
 
-- Actions: `home` (pose `home`, else `rest`), `go_handover` (`handover`), `pick_from_holder` / `place_in_holder` (`above_<tool>`, `in_<tool>`). An action whose positions aren't in `poses.json` yet fails at once without moving. `pick_at` (A11) isn't written yet.
+- Actions: `home` (pose `home`, else `rest`), `go_handover` (`handover`), `pick_from_holder` / `place_in_holder` (`above_<tool>`, `in_<tool>`; unused now that there are no holders). An action whose positions aren't in `poses.json` yet fails at once without moving. `pick_at` (A11) isn't written yet.
 - Every arm move is checked for collisions and joint limits in the model first.
 - The gripper is driven here (open 0.95, close 0.2) only until B's `close_gentle` takes over.
 - One action at a time: `arm/cmd` messages that arrive while busy are ignored.

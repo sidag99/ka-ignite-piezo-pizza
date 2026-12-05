@@ -4,7 +4,9 @@ Dec 4, 2026 · @Siddharth Agarwal
 
 ## Your job
 
-Make the robot arm move from code. You teach it a few fixed positions and write simple moves ("pick the tool from its holder", "hold it out to the person", "go home") that other parts of the system can call.
+Make the robot arm move from code. You teach it a few fixed positions and write simple moves ("pick up the tool where the camera sees it", "hold it out to the person", "go home") that other parts of the system can call.
+
+**No tool holders (decided Sat 5 Dec).** Tools lie on the mat and C's camera says where. The arm fetches with `pick_at` (A11) at the camera's position, then `go_handover`. `pick_from_holder`, the holder positions and `common/holders.json` are no longer used. Tidy needs a drop spot instead of holders; the team hasn't picked one yet. Tools must lie within the arm's reach, about 20 cm from its base with the gripper pointing down.
 
 **Your parts:** the ElRobot arm kit (main arm, leader arm with pistol grip, both power supplies, servo driver boards, arm camera), Siddharth's Mac (it runs the arm), a USB-C to USB-A adapter, Xbox controller.
 
@@ -74,7 +76,7 @@ Things to know:
 
 - It won't move the arm until it is calibrated: Station page → Calibration → Auto Calibrate → Freeze.
 - Its positions are in **metres**, measured from the base servo's turning axis at table level (x forward, y left, z up). Our mat uses millimetres from marker 0, so you convert (task A7).
-- **Reach is short:** with the gripper pointing down it reaches only about 20 cm from the base. Holders and the hand-over point must be within reach.
+- **Reach is short:** with the gripper pointing down it reaches only about 20 cm from the base. Tools on the mat and the hand-over point must be within reach.
 - To read servo values directly (B needs the gripper's load), use Station's Python client: see `software/station/examples/so101-autocalibration-py`.
 
 ## Tonight, before G0 (Fri 23:00)
@@ -162,13 +164,13 @@ Things to know:
 
 ### A8 · Teach the fixed positions
 
-**Wait for:** E to tape the 3 tool holders down.
+**Wait for:** nothing: there are no tool holders.
 
 **Do:** move the leader arm by its pistol grip so the main arm copies it in Station (or use the Xbox controller) and save these positions in `arm/poses.json`:
 
 1. `home`: tucked up, out of the way.
-2. Above each of the 3 holders.
-3. `handover`: in front of the arm, gripper level, so a person can grab the handle. It must be within reach (about 20 cm from the base; test with execute false first). Tell E if the holders are out of reach.
+2. The tidy drop spot, once the team picks one (there are no holders).
+3. `handover`: in front of the arm, gripper level, so a person can grab the handle. It must be within reach (about 20 cm from the base; test with execute false first). Tell C and E how far from the base tools can lie.
 
 **Done when:** the arm goes to each saved position from code.
 
@@ -176,7 +178,7 @@ Things to know:
 
 ### A9 · Two moves other parts can call
 
-**Do:** write `pick_from_holder(tool)` (go above the holder, go down, close gripper, lift) and `go_handover()`. Start them when a message arrives on `arm/cmd`; report on `arm/status` when done.
+**Do:** write `pick_from_holder(tool)` (no holders: this is now pick_at from A11, at the camera's position) and `go_handover()`. Start them when a message arrives on `arm/cmd`; report on `arm/status` when done.
 
 **Test alone:** `python common/fake_bus.py --fake safety`, then publish an `arm/cmd` message by hand.
 
@@ -208,9 +210,9 @@ Things to know:
 
 ### A12 · Put a tool back
 
-**Do:** write `place_in_holder(tool)`: go above its holder, go down, open, lift, go home.
+**Do:** write `place_in_holder(tool)`: no holders, so put it down at the tidy drop spot: go above it, go down, open, lift, go home.
 
-**Done when:** each tool goes back into its holder 5 times out of 5.
+**Done when:** each tool goes to the drop spot 5 times out of 5.
 
 - [ ] A12 done
 
