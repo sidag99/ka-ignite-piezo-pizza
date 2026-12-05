@@ -1,0 +1,11 @@
+drivers:
+  st3215:
+    enabled: true
+    current-threshold: 100
+    deadband: 20
+  system-info: true
+  usb-video: { enabled: false }
+  vesc-trampa: { enabled: false }
+  hikmicro-thermal: { enabled: false }
+  yahboom-dogzilla-lite: { enabled: false }
+  arduino-nicla-sense-me: { enabled: false }

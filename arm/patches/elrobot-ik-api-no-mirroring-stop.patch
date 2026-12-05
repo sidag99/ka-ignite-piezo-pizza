@@ -1,0 +1,101 @@
+--- a/src/elrobot_ik/config.py
++++ b/src/elrobot_ik/config.py
+@@ -26,6 +26,11 @@
+     settle_window_s: float = 0.4  # positions unchanged this long = the servos have stopped
+     settle_jitter_steps: int = 2
+     max_nudges: int = 2  # re-command by the residual this many times when servos stop short
++    # Stopping leader->follower mirroring makes the station send torque=0 to EVERY motor on the bus
++    # (asynchronously), so a command that drives only some motors leaves the rest limp: a gripper
++    # command dropped the arm. Off by default; set STOP_MIRRORING=1 only when a leader arm is
++    # mirroring and must be released before driving the follower.
++    stop_mirroring: bool = False
+ 
+     @classmethod
+     def from_env(cls, env: Mapping[str, str] | None = None) -> Settings:
+@@ -37,4 +42,5 @@
+             motion_speed=int(env.get("MOTION_SPEED", cls.motion_speed)),  # clamped where used
+             motion_accel=int(env.get("MOTION_ACCEL", cls.motion_accel)),
+             stale_after_ms=int(env.get("STALE_AFTER_MS", cls.stale_after_ms)),
++            stop_mirroring=env.get("STOP_MIRRORING", "0") == "1",
+         )
+--- a/src/elrobot_ik/service.py
++++ b/src/elrobot_ik/service.py
+@@ -339,7 +339,7 @@
+     async def set_torque(self, arm_id: str, enabled: bool) -> dict:
+         bus = self.resolve(arm_id)
+         async with self._exclusive(bus.serial):
+-            if enabled:
++            if enabled and self.settings.stop_mirroring:
+                 await self._send([mirroring_stop_command(bus.serial)])  # the leader must not fight the hold
+             await self._send([torque_command(bus.serial, ELROBOT_MOTOR_IDS, enabled)])
+         return {"id": bus.serial, "torque_enabled": enabled}
+@@ -450,7 +450,9 @@
+         t0 = time.monotonic()
+         # Release the bus from the station's leader->follower mirroring, or the leader's goals
+         # would override ours while we move; then torque, speed and accel in one write.
+-        await self._send([mirroring_stop_command(bus.serial)])
++        if self.settings.stop_mirroring:
++            # The station answers this by torquing off every motor on the bus (see Settings).
++            await self._send([mirroring_stop_command(bus.serial)])
+         *setup, goal = drive_commands(bus.serial, goals, speed, accel)
+         await self._send(setup)
+ 
+--- a/tests/test_service.py
++++ b/tests/test_service.py
+@@ -220,7 +220,7 @@
+ 
+ 
+ async def test_execute_stops_mirroring_then_sends_torque_speed_accel_goal(model, solver):
+-    svc, client = make_service(model, solver, calibrated_frame())
++    svc, client = make_service(model, solver, calibrated_frame(), settings=Settings(**FAST, stop_mirroring=True))
+     client.arrive_at_goals()
+     out = await point(svc, 0.21, 0.05, 0.05, execute=True, speed=800, accel=40)
+     assert out.executed and out.motion.status == "reached"
+@@ -258,7 +258,7 @@
+ 
+ 
+ async def test_set_torque(model, solver):
+-    svc, client = make_service(model, solver, calibrated_frame())
++    svc, client = make_service(model, solver, calibrated_frame(), settings=Settings(**FAST, stop_mirroring=True))
+     res = await svc.set_torque("F1", False)
+     assert res == {"id": "F1", "torque_enabled": False}
+     assert addresses(client) == [TORQUE]
+@@ -269,6 +269,17 @@
+     assert client.driver_types == [1, 0]  # holding the arm first releases it from leader mirroring
+ 
+ 
++async def test_default_never_stops_mirroring(model, solver):
++    # The station answers a mirroring stop with torque=0 on every motor of the bus, so by default
++    # a move or a hold must not send it: a gripper-only move would leave the arm limp.
++    svc, client = make_service(model, solver, calibrated_frame())
++    client.arrive_at_goals()
++    out = await point(svc, 0.21, 0.05, 0.05, execute=True)
++    assert out.executed
++    await svc.set_torque("F1", True)
++    assert 1 not in client.driver_types
++
++
+ async def test_station_error_becomes_503(model, solver):
+     svc, client = make_service(model, solver, calibrated_frame())
+ 
+--- a/tests/test_api.py
++++ b/tests/test_api.py
+@@ -4,7 +4,8 @@
+ from fastapi.testclient import TestClient
+ 
+ from elrobot_ik.api.app import create_app
+-from tests.helpers import camera_queues, make_elrobot_bus, make_frame, make_service
++from elrobot_ik.config import Settings
++from tests.helpers import FAST, camera_queues, make_elrobot_bus, make_frame, make_service
+ 
+ 
+ def make_client(model, solver, frame, **kw):
+@@ -99,7 +100,7 @@
+ 
+ 
+ def test_move_to_execute_stops_mirroring_then_drives(model, solver):
+-    c, station = make_client(model, solver, FRAME)
++    c, station = make_client(model, solver, FRAME, settings=Settings(**FAST, stop_mirroring=True))
+     r = c.post(MOVE, json=down(0.21, 0.0, execute=True, speed=300))
+     assert r.status_code == 200, r.text
+     assert r.json()["executed"] is True and r.json()["motion"]["status"] == "stalled"  # fake arm never moves

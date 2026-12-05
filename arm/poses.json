@@ -1,0 +1,84 @@
+{
+  "arm_id": "5B61034636",
+  "poses": {
+    "rest": {
+      "note": "Tucked, gripper down resting on the table to the arm's right. Low load; safe to hold or to release torque here. Recorded by hand 2026-12-04.",
+      "joints_rad": [
+        -1.5006684210526315,
+        -0.040567940354147236,
+        1.565333333333333,
+        -1.6975679553264607,
+        0.06940682414698163,
+        1.720852802359882,
+        0.017090201134605465,
+        2.1767718905472635
+      ],
+      "steps": [
+        1092,
+        2021,
+        3088,
+        921,
+        1888,
+        3037,
+        2212,
+        1263
+      ],
+      "tool_position_m": {
+        "x": 0.002525807989003422,
+        "y": -0.16099808468693558,
+        "z": 0.007677413491381832
+      },
+      "tool_rpy_rad": {
+        "roll": -1.5569707488384772,
+        "pitch": -0.032650930275137206,
+        "yaw": -3.056611502806149
+      }
+    },
+    "upright": {
+      "note": "Straight up, base turned like rest, jaws open. Tip about 50.6 cm above the table. Low load, but it falls furthest if torque is lost. Computed from the model 2026-12-04.",
+      "joints_rad": [
+        -1.5006684210526315,
+        0,
+        -1.4660765716752369,
+        0,
+        0,
+        0,
+        0.017090201134605465,
+        2.1767718905472635
+      ],
+      "tool_position_m": {
+        "x": -0.014,
+        "y": 0.003,
+        "z": 0.506
+      }
+    },
+    "handover": {
+      "note": "Hand-over: gripper held out in front for the person to take the tool. Taught by hand 2026-12-05 16:55.",
+      "joints_rad": [
+        1.2134065789473687,
+        -0.0931560111835974,
+        1.2974205128205127,
+        -1.6825052405498282,
+        0.0647832020997372,
+        0.9856504424778758,
+        0.0201510572460033,
+        0.1232910447761193
+      ],
+      "steps": [
+        2821,
+        1986,
+        2910,
+        931,
+        1885,
+        2561,
+        2214,
+        2762
+      ],
+      "tool_position_m": {
+        "x": 0.1095,
+        "y": 0.2681,
+        "z": 0.1393
+      }
+    }
+  }
+}

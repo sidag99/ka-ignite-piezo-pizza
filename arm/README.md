@@ -3,3 +3,91 @@
 Runs on the Mac: NormaCore Station + the ElRobot IK API (servo board on the Mac by USB). Calibrated arm, named poses (poses.json), pick / place / hand-over moves on arm/cmd, status on arm/status.
 
 Tasks: A1–A12 in the build plan. Code against `common/topics.md`; test alone with `common/fake_bus.py`.
+
+## Status (Sat 5 Dec)
+
+| Task | State |
+|---|---|
+| A1 Answers from NormaCore | Partly: see below. Payload at full reach still unknown. |
+| A2 Assemble the arm | Done (follower arm). Leader arm not built yet. |
+| A3 Set up the Mac | Done: Station app + IK API run on the Mac. |
+| A4 Move every joint from code | Done: `joint_test.py`, all 7 joints + gripper. |
+| A5 Off switch | Not yet: arm is on its 12 V adapter, waiting for E's switched strip. |
+| A9 Two moves other parts can call | `arm_node.py`: `home` works on the real arm; `go_handover` works on the real arm (rest → handover in ~7 s, lands within 1°, under the real stop box + supervisor); `pick_from_holder` waits for the holder positions (A8). |
+| A10 Obey the safety signal | Done on the real arm (5 Dec). Real stop box + E's supervisor: STOP pressed 1.8 s into `go_handover` froze the arm within 0.05 s (button → supervisor STOP → `result: fail`), torque on; with STOP held, a new command is refused. Also with `fake_bus.py`: `stop` and killing it mid-move. Plus 18 fake-arm tests. |
+| A8 Teach the fixed positions | `handover` taught by hand (5 Dec, `teach_pose.py`). Holder positions wait for E's holders. |
+| A6, A7, A11–A15 | Not started. |
+
+## The arm
+
+- ElRobot follower: 8 Feetech ST3215 servos, IDs 1–8 (1 = base … 7 = wrist roll, **8 = gripper**).
+- 12 V adapter. Servo board on `/dev/tty.usbmodem5B610346361`; arm id **`5B61034636`**.
+- Calibrated in Station (Calibration → Auto Calibrate → Freeze).
+- Station is the macOS app (dmg, not zip). Config: `arm/station.yaml` (servo driver only), live copy in `~/Library/Application Support/@normacore/station-app/station.yaml`. Web UI http://localhost:8889.
+- IK API: `cd norma-core/software/station/examples/elrobot-ik-api && STATION_URL=ws://localhost:8889/api IK_PORT=8020 uv run elrobot-ik`. Docs at http://localhost:8020/docs.
+- Keep the Mac awake: `caffeinate -dims` in a terminal.
+
+## Joint ranges (calibrated limits, from Station + the model)
+
+| Motor | Joint (probable) | Range |
+|---|---|---|
+| 1 | base turn | ±88.9° |
+| 2 | shoulder | ±92.4° |
+| 3 | upper arm | ±100.9° |
+| 4 | elbow | ±100.5° |
+| 5 | forearm roll | −150.1° to 186.3° |
+| 6 | wrist pitch | −78.9° to 101.1° |
+| 7 | wrist roll | −183.4° to 156.6° |
+| 8 | gripper | 0 to 126.2° (open 0–1) |
+
+Joints 2, 3, 4 and 6 tilt the arm in the same plane. Each joint was tested ±10° from rest; the full ranges above are not yet tested on the real arm.
+
+## Saved poses (`poses.json`)
+
+- `rest`: tucked, gripper resting on the table to the arm's right. Safe to hold and safe to turn torque off.
+- `upright`: straight up, tip ~50.6 cm high. Holds easily but falls furthest if torque is lost.
+- `handover`: gripper held out for the person, tip at x 0.11, y 0.27, z 0.14 m (29 cm from the base axis, to its left). Re-teach it if E tapes the hand-over spot elsewhere.
+
+Teach a pose by hand: `teach_pose.py release` (from rest, the arm goes limp), move and hold the arm, then `teach_pose.py record NAME` (saves it and holds it there, no jump).
+
+## Things we learned
+
+- **The IK API made the arm go limp (fixed).** Before each move it sent Station a "stop mirroring" command, and Station answers that by turning torque off on *every* motor. Only the motors in the next move got torque back, so e.g. a gripper command dropped the whole arm. Patched in our copy of the IK API: it no longer sends that command unless `STOP_MIRRORING=1` (only needed while the leader arm mirrors). 134 tests pass. Tell NormaCore. The patch is `arm/patches/elrobot-ik-api-no-mirroring-stop.patch`; on a fresh clone apply it with `cd norma-core/software/station/examples/elrobot-ik-api && patch -p1 < ../../../../../arm/patches/elrobot-ik-api-no-mirroring-stop.patch`. `arm_node.py` refuses to start without it.
+- **Gripper:** use `open: 0.95`, not 1. Its calibrated arc is 15° off the model, so at 1 it stalls at 0.98 and keeps straining.
+- **Moves over 8 s return `"timeout"`** but the arm still finishes. Use speed ≥ 300 for long moves, or check the position after.
+- Reach is short: with the gripper pointing down, about 20 cm from the base.
+- Servo protection: max torque 50 %, cuts out on over-current / temperature. Don't hold stretched poses for long.
+
+## The arm node (`arm_node.py`, A9 + A10)
+
+Listens on `arm/cmd`, reports `arm/status` at 10 Hz and when an action ends. It moves only while the latest `safety/state` is RUN or SLOW and younger than 300 ms; SLOW (or `"speed": "slow"`) = 30% speed. If the signal turns STOP, goes stale or stops coming mid-move, every motor holds where it is (torque stays on, the jaws don't open) and the action reports `result: fail`.
+
+- Actions: `home` (pose `home`, else `rest`), `go_handover` (`handover`), `pick_from_holder` / `place_in_holder` (`above_<tool>`, `in_<tool>`). An action whose positions aren't in `poses.json` yet fails at once without moving. `pick_at` (A11) isn't written yet.
+- Every arm move is checked for collisions and joint limits in the model first.
+- The gripper is driven here (open 0.95, close 0.2) only until B's `close_gentle` takes over.
+- One action at a time: `arm/cmd` messages that arrive while busy are ignored.
+- Bench testing only: `--allow-goto` also accepts `{"action": "goto", "pose": "<name>"}` (not in the contract; off by default).
+
+```bash
+# real arm (Station running; the IK API can stay off)
+uv run --project norma-core/software/station/examples/elrobot-ik-api --with paho-mqtt python arm/arm_node.py
+# no arm: prints the moves instead
+uvx --with paho-mqtt python arm/arm_node.py --fake-arm
+# fake the safety signal, then type stop / run / slow
+python common/fake_bus.py --fake safety
+mosquitto_pub -t arm/cmd -m '{"action": "home"}'
+# tests (fake arm)
+uvx --with paho-mqtt pytest arm/test_arm_node.py
+```
+
+## Scripts
+
+- `joint_test.py`: A4 test. Goes to `rest`, moves each joint ±10° and back, ends at `rest`. Dry run by default; `--execute` moves the arm.
+  `uv run --project norma-core/software/station/examples/elrobot-ik-api python arm/joint_test.py --execute`
+
+These bench scripts move the arm directly and do **not** check `safety/state`. Use them only for testing, with someone at the power switch. The real moves (A9 onwards) must go through the safety check (A10).
+
+## Open questions for NormaCore
+
+- How much weight can it hold at full reach?
+- Is there a fix coming for Station torquing off all motors on mirroring stop?
