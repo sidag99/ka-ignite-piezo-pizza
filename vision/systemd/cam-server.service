@@ -1,0 +1,23 @@
+# Camera server (C) on the Pi: sends the camera frames to the Mac, where all vision runs (mac/ALL_ON_MAC.md).
+# Replaces vision-node (both need the RealSense: never enable both). Switch over:
+#   cp systemd/cam-server.service ~/.config/systemd/user/ && systemctl --user daemon-reload
+#   systemctl --user disable --now vision-node && systemctl --user enable --now cam-server
+# Back to the Pi doing it all:
+#   systemctl --user disable --now cam-server && systemctl --user enable --now vision-node
+# Log: tail -f /tmp/cam-server.log (a "rates /s" line every 10 s)
+[Unit]
+Description=Piezo Pizza camera server (C): cam/overhead, cam/side, cam/thermal, cam/gripper, cam/info
+After=network-online.target
+StartLimitIntervalSec=0
+Conflicts=vision-node.service
+
+[Service]
+WorkingDirectory=%h/ka-ignite-piezo-pizza/vision
+ExecStart=%h/vision-venv/bin/python -u cam_server.py --host 192.168.10.27
+Restart=always
+StandardOutput=truncate:/tmp/cam-server.log
+StandardError=inherit
+RestartSec=2
+
+[Install]
+WantedBy=default.target

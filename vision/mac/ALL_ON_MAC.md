@@ -39,7 +39,7 @@ Each frame goes as its own JPEG (depth as a 16-bit PNG) with its capture time:
 
 `vision/detections` stays as it is (or becomes an in-process call once the tools code runs on the Mac).
 
-## Pi side: `vision/cam_server.py` (systemd `cam-server`, replaces `vision-node`)
+## Pi side: `vision/cam_server.py` (systemd `cam-server`, replaces `vision-node`; built Sat 23:20)
 
 - RealSense 640x480 @ 30 fps colour + depth, aligned to colour, depth downsampled to 320x240 (nearest).
 - Webcam MJPEG, gripper cam, MLX90640: each in its own thread, each published as it arrives.
@@ -49,25 +49,44 @@ Each frame goes as its own JPEG (depth as a 16-bit PNG) with its capture time:
 - Interlock: `cam_server` and the old `vision_node` both need the RealSense, so they can't run together, and
   only one `vision/hand` publisher can exist.
 
-## Mac side: `vision/mac/vision_mac.py`
+## Mac side: `vision_node.py --remote` (built Sat 23:20)
 
-- Subscribes to the `cam/*` topics. Remote stand-ins for `Overhead`, `SideCam` and `Thermal` give the existing
-  `HandFinder` and `ToolFinder` the same frames, so the fusion code and its rules are reused unchanged.
-  `calib*.json`, `common/handover_spot.json` come from the repo.
-- Same fail-safe as on the Pi, timed by **arrival** on the Mac (the two clocks aren't synced): overhead frames
-  stale > 0.5 s, webcam > 0.5 s, thermal > 1.0 s → stop publishing `vision/hand` and exit (launchd/loop restarts
-  it). The supervisor then sends STOP after 500 ms.
-- Frame pairing (webcam/thermal with an overhead frame) by arrival time, as today.
-- Hand rate up to 30 Hz (MediaPipe takes a few ms on the M3); tools at 5 Hz with the YOLO-World boxes.
-- The live view (`viewer.py`'s 2x2 picture) is drawn on the Mac.
+No new program: `vision_node.py --remote` takes its cameras from the `cam/*` topics (`vision/remote.py`:
+`RemoteOverhead`, `RemoteCap`, `RemoteThermal` stand in for the RealSense, the webcam and the thermal camera), so
+`hands.py` and `tools.py` run on the Mac unchanged, with the same calibration files from the repo.
+
+- Fail-safe as on the Pi, timed by **arrival** on the Mac (the clocks aren't synced): no new `cam/overhead` for
+  1 s, webcam result older than 0.5 s, thermal older than 1.0 s -> the node exits, `vision/hand` stops, the
+  supervisor sends STOP 500 ms later. A frame arriving more than 0.4 s later than the quickest seen so far
+  (network backlog) is dropped as if it never came.
+- Tested on the Pi itself (Sat 23:15): 19 Hz `vision/hand` with all four cameras remote; killing `cam_server.py`
+  -> last message 0.12 s later, node exited after 1.3 s. `cam_server.py` alone: **52% CPU** (vision-node: 280%),
+  Pi 84 -> 67 °C within a minute. Rates: overhead 30, side 20 (the webcam's own rate), thermal 2, gripper 5 /s.
+
+Run it on the Mac (from `vision/`; MediaPipe needs Python 3.9-3.12):
+
+```bash
+uv venv --python 3.12 .venv-hands
+uv pip install --python .venv-hands/bin/python mediapipe opencv-python numpy paho-mqtt
+mkdir -p models && curl -L -o models/hand_landmarker.task https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task
+.venv-hands/bin/python vision_node.py --remote --host localhost --hand-hz 30 --dry    # check first: prints, no publishing
+.venv-hands/bin/python vision_node.py --remote --host localhost --hand-hz 30 --view /tmp/vision_view.jpg
+```
+
+`python viewer.py /tmp/vision_view.jpg` shows the live 2x2 picture. Keep it running with a loop
+(`while true; do ...; sleep 2; done`) so it comes back after a fail-safe exit, as systemd does on the Pi.
+`mac/detector_node.py` now gets `cam/overhead` at 30 Hz and runs on every frame it can; cap it at 5 Hz if it
+loads the Mac.
 
 ## Switch-over (keep the demo safe)
 
 1. `vision-node` and `cam_server.py` can't run side by side (one RealSense), so test in a quiet window with the
    arm in HOME and the supervisor on.
-2. `systemctl --user disable --now vision-node`, start `cam-server`, start `vision_mac.py` on the Mac.
+2. Pi: `systemctl --user disable --now vision-node && systemctl --user enable --now cam-server`
+   (`systemd/cam-server.service`, installed, not enabled yet; `Conflicts=vision-node`). Mac: start
+   `vision_node.py --remote` as above.
 3. Check: `vision/hand` at ≥ 19 Hz from the Mac, hand at the mat edge → STOP, pull the Pi's Ethernet → STOP
-   within 0.5 s, kill `vision_mac.py` → STOP, unplug each camera → STOP.
+   within 0.5 s, kill the Mac's vision node → STOP, unplug each camera → STOP.
 4. Fallback: `systemctl --user stop cam-server && systemctl --user enable --now vision-node` (Pi does it all again).
 
 ## Open
