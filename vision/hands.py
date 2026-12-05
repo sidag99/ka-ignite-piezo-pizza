@@ -2,25 +2,25 @@
 
 Payload: {"present": bool, "zone": "work"/"handover"/null, "dist_mm": number/null, "source": "depth"/"thermal"/"both", "ts"}
 
-Three ways to see a hand, any one is enough:
-1. Overhead depth, person-edge rule: something raised over the mat (> RAISED_MM) that is connected to the person's
-   edge (marker 0 -> 1 side, mat y < 0). People reach in from there; the robot arm stands on the far side and never
-   touches that edge, so it is not taken for a hand. Things that were already raised off the mat at start-up
-   (cups, bottles) are ignored.
+Three cameras, any one seeing a hand is enough (more detections = more STOPs = the safe side):
+1. Overhead RealSense depth, person-edge rule: something raised over the mat (> RAISED_MM) that is connected to the
+   person's edge (marker 0 -> 1 side, mat y < 0). The robot arm stands on the far side and never touches that edge.
+   Things already raised off the mat at start-up (cups, bottles) are ignored.
 2. MediaPipe Hands on the overhead colour picture: a hand whose landmarks land on the mat (+ margin).
-3. Hand-over spot (only once common/handover_spot.json is set): the side camera sees a hand (MediaPipe), or
-   something raised sits at the spot in the overhead depth, AND the thermal camera sees warm (> WARM_C).
-   The warm check stops the gripper holding a tool out from counting as a hand.
+3. Table webcam (calib_side.json) + thermal (calib_thermal.json), on the person's side looking across the mat:
+   MediaPipe Hands on the webcam; a hand counts if its landmarks land on the mat (+ margin). The thermal camera then
+   says whether it is warm (warm pixels = frame median + WARM_ABOVE_C, checked in the webcam picture, so the hand's
+   height doesn't matter). Webcam mat positions are rough (a raised hand looks further away from this low camera),
+   so they are only used for presence and dist_mm, never to allow the hand-over zone.
 
-zone: "handover" when every hand seen is within the hand-over radius, otherwise "work" (always "work" while the
-      hand-over spot is unknown; the supervisor then stops the arm, the safe side).
+zone: "handover" only when the overhead camera sees every hand inside the hand-over radius and the webcam sees no
+      extra hand; otherwise "work" (always "work" while common/handover_spot.json is unset: the supervisor stops).
 dist_mm: mat distance from the closest hand point to the arm base (common/arm_base.json), null until A sets it.
-source: "depth" = overhead camera only (depth rule and/or MediaPipe on its colour), "thermal" = side camera +
-        thermal only, "both" = both.
-Fail-safe (C11): if the side camera or the thermal camera (when in use) stops, raise -> the process exits and
+source: "depth" = overhead camera only, "thermal" = table webcam (+ thermal) only, "both" = both.
+Fail-safe (C11): if the webcam or the thermal camera (when in use) stops, raise -> the process exits and
 publishing stops. The supervisor treats missing messages as STOP.
 """
-import os, threading, time
+import json, os, threading, time
 import numpy as np, cv2
 import mediapipe as mp
 from mediapipe.tasks.python import BaseOptions, vision as mpv
@@ -33,8 +33,10 @@ PERSON_STRIP_MM = 250     # how far beyond the person's edge we look (the forear
 SIDE_MARGIN_MM = 60       # margin around the mat on the other three sides
 MIN_HAND_PX = 250         # at half resolution (320x240)
 STATIC_MM = 25            # off the mat: closer than the start-up depth by less than this = static clutter
-WARM_C = 30.0
+WARM_ABOVE_C = 4.0        # warm = this much above the thermal frame median (a hand reads 26-30 C at ~0.6 m, room ~20 C)
+WARM_PAD_PX = 30          # thermal is ~1 thermal px (~24 webcam px) off; widen the webcam hand box by this
 THERMAL_MAX_AGE_S = 1.5
+SIDE_MAX_AGE_S = 0.5
 MP_MARGIN_MM = 60         # MediaPipe hand counts if a landmark lands on the mat + this margin
 MODEL = os.path.join(HERE, "models", "hand_landmarker.task")
 SIDE_CAM = "/dev/v4l/by-path/platform-xhci-hcd.0-usb-0:2:1.0-video-index0"   # table/side webcam (see CLAUDE.md)
@@ -47,14 +49,20 @@ def _landmarker():
 
 
 class Thermal(threading.Thread):
-    """MLX90640 on I2C, ~2 frames/s. .warm() raises if no frame for THERMAL_MAX_AGE_S."""
+    """MLX90640 on I2C, ~2 frames/s. warm_px() -> warm pixels as table-webcam pixels; raises if the camera stopped."""
     def __init__(self):
         super().__init__(daemon=True)
         import board, busio, adafruit_mlx90640
+        self.A = np.array(json.load(open(os.path.join(HERE, "calib_thermal.json")))["A"])
         self.m = adafruit_mlx90640.MLX90640(busio.I2C(board.SCL, board.SDA, frequency=400000))
         self.m.refresh_rate = adafruit_mlx90640.RefreshRate.REFRESH_4_HZ
-        self.t_max, self.at = None, 0.0
+        self.frame, self.at = None, 0.0
         self.start()
+        for _ in range(50):                                 # first frame takes ~1-2 s
+            if self.frame is not None: break
+            time.sleep(0.1)
+        if self.frame is None:
+            raise RuntimeError("thermal camera gives no frames")
 
     def run(self):
         f = [0.0] * 768
@@ -63,29 +71,57 @@ class Thermal(threading.Thread):
                 self.m.getFrame(f)
             except (ValueError, RuntimeError, OSError):
                 continue
-            self.t_max, self.at = float(max(f)), time.time()
+            t = np.array(f, np.float32).reshape(24, 32)
+            if 0 < np.median(t) < 45:                       # skip corrupt frames
+                self.frame, self.at = t, time.time()
 
-    def warm(self):
+    def warm_px(self):
         if time.time() - self.at > THERMAL_MAX_AGE_S:
             raise RuntimeError("thermal camera stopped")
-        return self.t_max > WARM_C
+        t = self.frame
+        rr, cc = np.nonzero(t > np.median(t) + WARM_ABOVE_C)
+        px = cv2.transform(np.float32(np.c_[cc, rr]).reshape(-1, 1, 2), self.A).reshape(-1, 2) if rr.size else np.zeros((0, 2))
+        return px, float(t.max())
 
 
-class SideCam:
-    def __init__(self, dev=SIDE_CAM):
+class SideCam(threading.Thread):
+    """Table webcam: a thread keeps the newest frame; hands() runs MediaPipe on it and returns the hands over the mat."""
+    def __init__(self, W, Hm, dev=SIDE_CAM):
+        super().__init__(daemon=True)
+        self.H = np.array(json.load(open(os.path.join(HERE, "calib_side.json")))["H"])
+        self.W, self.Hm = W, Hm
         self.cap = cv2.VideoCapture(dev, cv2.CAP_V4L2)
         self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640); self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
         self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
         if not self.cap.isOpened():
             raise RuntimeError(f"side camera {dev} not found")
         self.lm = _landmarker()
+        self.img, self.at = None, 0.0
+        self.start()
+        for _ in range(30):
+            if self.img is not None: break
+            time.sleep(0.1)
 
-    def hand(self, t_ms):
-        ok, img = self.cap.read()
-        if not ok:
+    def run(self):
+        while True:
+            ok, img = self.cap.read()
+            if ok: self.img, self.at = img, time.time()
+            else: time.sleep(0.05)
+
+    def hands(self, t_ms):
+        """[(webcam landmark pixels (21x2), rough mat xy (21x2))] for hands over the mat, and the frame."""
+        if time.time() - self.at > SIDE_MAX_AGE_S:
             raise RuntimeError("side camera stopped")
+        img = self.img
         r = self.lm.detect_for_video(mp.Image(image_format=mp.ImageFormat.SRGB, data=cv2.cvtColor(img, cv2.COLOR_BGR2RGB)), t_ms)
-        return bool(r.hand_landmarks)
+        out = []
+        for lms in r.hand_landmarks:
+            px = np.float32([[p.x * 640, p.y * 480] for p in lms])
+            xy = cv2.perspectiveTransform(px.reshape(-1, 1, 2), self.H).reshape(-1, 2)
+            m = MP_MARGIN_MM
+            if np.any((xy[:, 0] > -m) & (xy[:, 0] < self.W + m) & (xy[:, 1] > -m) & (xy[:, 1] < self.Hm + m)):
+                out.append((px, xy))
+        return out, img
 
 
 class HandFinder:
@@ -96,9 +132,8 @@ class HandFinder:
         self.lm = _landmarker()
         self.t0 = time.time()
         self.detail = {}
-        # side camera + thermal only make sense once the hand-over spot is known (C6 aims them at it)
-        self.side = SideCam() if (side and self.spot) else None
-        self.thermal = Thermal() if (thermal and self.spot) else None
+        self.side = SideCam(cam.W, cam.Hm) if side else None
+        self.thermal = Thermal() if (thermal and self.side) else None   # thermal is checked against webcam hands
         # half-resolution grids for the depth rule
         self.s = 2
         h, w = cam.base.shape
@@ -113,9 +148,8 @@ class HandFinder:
 
     def status(self):
         s = "hand-over spot " + (f"({self.spot['x_mm']}, {self.spot['y_mm']}) r {self.spot.get('radius_mm', 100)} mm" if self.spot
-                                 else "not set (common/handover_spot.json): every hand is zone 'work'; side cam + thermal off")
-        if self.spot:
-            s += f"; side camera {'on' if self.side else 'off'}; thermal {'on' if self.thermal else 'off'}"
+                                 else "not set (common/handover_spot.json): every hand is zone 'work'")
+        s += f"; table webcam {'on' if self.side else 'off'}; thermal {'on' if self.thermal else 'off'}"
         return s + ("; arm base known" if self.base_xy else "; arm base not set: dist_mm null")
 
     def _mat_xy(self, u, v, z):
@@ -179,35 +213,52 @@ class HandFinder:
         r = self.spot.get("radius_mm") or 100
         return bool(np.all(np.hypot(pts[:, 0] - self.spot["x_mm"], pts[:, 1] - self.spot["y_mm"]) <= r))
 
+    def _side_hands(self, t_ms, draw):
+        """Webcam hands over the mat, each with a warm flag from the thermal camera (None without thermal)."""
+        hands, img = self.side.hands(t_ms)                  # raises if the webcam stopped
+        warm_px, t_max = self.thermal.warm_px() if self.thermal else (None, None)   # raises if the thermal stopped
+        out = []
+        for px, xy in hands:
+            warm = None
+            if warm_px is not None:
+                lo, hi = px.min(axis=0) - WARM_PAD_PX, px.max(axis=0) + WARM_PAD_PX
+                warm = bool(np.any(np.all((warm_px >= lo) & (warm_px <= hi), axis=1)))
+            out.append((px, xy, warm))
+        if draw is not None:                                # webcam inset, top right
+            ins = img.copy()
+            if warm_px is not None:
+                for a, b in warm_px: cv2.circle(ins, (int(a), int(b)), 6, (0, 140, 255), 2)
+            for px, _, warm in out:
+                for a, b in px: cv2.circle(ins, (int(a), int(b)), 4, (0, 255, 0) if warm is not False else (255, 0, 255), -1)
+            ins = cv2.resize(ins, (213, 160))
+            draw[0:160, -213:] = ins
+            cv2.rectangle(draw, (draw.shape[1] - 213, 0), (draw.shape[1] - 1, 159), (255, 255, 255), 1)
+        return out, t_max
+
     def find(self, col, dep, draw=None):
         t_ms = int((time.time() - self.t0) * 1000)
         depth_hands, others = self._depth_hands(dep, draw)
         mp_hands = self._mp_hands(col, dep, t_ms, draw)
-        over = depth_hands + mp_hands                       # hands seen by the overhead camera
-        side_hand, warm = False, False
-        thermal_hands = []
-        if self.spot:
-            if self.thermal: warm = self.thermal.warm()     # raises if the thermal camera stopped
-            if self.side: side_hand = self.side.hand(t_ms)  # raises if the side camera stopped
-            spot_pts = np.array([[self.spot["x_mm"], self.spot["y_mm"]]])
-            raised_at_spot = [p for p in others if self._in_spot(p)]
-            if warm and (side_hand or raised_at_spot):
-                thermal_hands = raised_at_spot or [spot_pts]
-        hands = over + thermal_hands
-        present = bool(hands)
+        over = depth_hands + mp_hands                       # hands seen by the overhead camera (good mat positions)
+        side, t_max = self._side_hands(t_ms, draw) if self.side else ([], None)
+        present = bool(over or side)
         zone = None
         if present:
-            zone = "handover" if (self.spot and all(self._in_spot(p) for p in hands)) else "work"
+            # hand-over only on overhead positions; a webcam hand the overhead camera doesn't account for -> work
+            zone = "handover" if (self.spot and over and all(self._in_spot(p) for p in over)
+                                  and len(side) <= len(over)) else "work"
         dist = None
-        if present and self.base_xy:
-            allp = np.vstack(hands)
+        if present and self.base_xy:                        # webcam points are biased towards the arm: conservative
+            allp = np.vstack([p for p in over] + [xy for _, xy, _ in side])
             dist = round(float(np.min(np.hypot(allp[:, 0] - self.base_xy["x_mm"], allp[:, 1] - self.base_xy["y_mm"]))), 0)
-        source = "both" if (over and thermal_hands) else ("thermal" if thermal_hands else "depth")
-        self.detail = {"depth": len(depth_hands), "mediapipe": len(mp_hands), "side": int(side_hand), "warm": int(warm),
-                       "raised_not_at_edge": len(others)}
+        source = "both" if (over and side) else ("thermal" if side else "depth")
+        n_warm = sum(1 for *_, w in side if w)
+        self.detail = {"depth": len(depth_hands), "mediapipe": len(mp_hands), "webcam": len(side),
+                       "webcam_warm": n_warm if self.thermal else None,
+                       "thermal_max_c": round(t_max, 1) if t_max is not None else None, "raised_not_at_edge": len(others)}
         if draw is not None:
             cv2.polylines(draw, [np.int32(self.cam.mat_polygon_px())], True, (0, 255, 255), 1)
-            txt = f"hand: {zone or 'none'} (depth {len(depth_hands)}, mediapipe {len(mp_hands)}, side {int(side_hand)}, warm {int(warm)})"
+            txt = f"hand: {zone or 'none'} (depth {len(depth_hands)}, mp {len(mp_hands)}, webcam {len(side)}, warm {n_warm})"
             cv2.putText(draw, txt, (8, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 0, 255) if present else (0, 160, 0), 2)
         return {"present": present, "zone": zone, "dist_mm": dist, "source": source, "ts": time.time()}
 
