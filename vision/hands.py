@@ -88,7 +88,7 @@ class Thermal(threading.Thread):
 class SideCam(threading.Thread):
     """Table webcam. Its own thread grabs frames and runs MediaPipe on the newest one, so it works in parallel with
     the overhead camera. hands() returns the latest result; raises if that result is older than SIDE_MAX_AGE_S."""
-    def __init__(self, W, Hm, dev=SIDE_CAM):
+    def __init__(self, W, Hm, dev=SIDE_CAM, hz=19):
         super().__init__(daemon=True)
         self.H = np.array(json.load(open(os.path.join(HERE, "calib_side.json")))["H"])
         self.W, self.Hm = W, Hm
@@ -98,6 +98,7 @@ class SideCam(threading.Thread):
         if not self.cap.isOpened():
             raise RuntimeError(f"side camera {dev} not found")
         self.lm = _landmarker()
+        self.period, self.next_t = 1.0 / hz, 0.0            # MediaPipe rate cap (frames in between are just drained)
         self.result, self.at, self.dt = None, 0.0, 0.0      # (hands, frame), frame time, MediaPipe time
         self.start()
         for _ in range(50):
@@ -111,6 +112,9 @@ class SideCam(threading.Thread):
             if not ok:
                 time.sleep(0.05); continue
             at = time.time()
+            if at < self.next_t:
+                continue                                    # keep the buffer fresh, skip MediaPipe on this one
+            self.next_t = max(self.next_t + self.period, at - self.period / 2)   # average hz on the ~30 fps grid
             r = self.lm.detect_for_video(mp.Image(image_format=mp.ImageFormat.SRGB, data=cv2.cvtColor(img, cv2.COLOR_BGR2RGB)),
                                          int((at - t0) * 1000))
             out = []
@@ -130,7 +134,7 @@ class SideCam(threading.Thread):
 
 
 class HandFinder:
-    def __init__(self, cam, side=True, thermal=True):
+    def __init__(self, cam, side=True, thermal=True, side_hz=19):
         self.cam = cam
         self.spot = load_common("handover_spot")
         self.base_xy = load_common("arm_base")
@@ -140,7 +144,7 @@ class HandFinder:
         self.side_view = None
         self._mp_job, self._mp_res, self._mp_last_t, self._mp_first = None, None, None, None
         threading.Thread(target=self._mp_loop, daemon=True).start()
-        self.side = SideCam(cam.W, cam.Hm) if side else None
+        self.side = SideCam(cam.W, cam.Hm, hz=side_hz) if side else None
         self.thermal = Thermal() if (thermal and self.side) else None   # thermal is checked against webcam hands
         # half-resolution grids for the depth rule
         self.s = 2

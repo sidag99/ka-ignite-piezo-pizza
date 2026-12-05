@@ -1,4 +1,4 @@
-"""Vision node (C): owns the overhead RealSense and publishes vision/tools (5 Hz) and vision/hand (every frame, ~30 Hz).
+"""Vision node (C): owns the overhead RealSense and publishes vision/tools (5 Hz) and vision/hand (--hand-hz, default 19 Hz).
 
 Run on the Pi from this folder (needs calib.json from calibrate.py; the camera must not move after calibration):
     python vision_node.py --host 192.168.10.27        publish to the broker on the Mac
@@ -24,13 +24,15 @@ ap.add_argument("--dry", action="store_true", help="print instead of publishing"
 ap.add_argument("--show", action="store_true", help="debug window (VNC)")
 ap.add_argument("--snap", help="save an annotated picture here every second")
 ap.add_argument("--view", help="write a live annotated picture here ~10 times a second (e.g. /dev/shm/vision_view.jpg; watch it with viewer.py)")
+ap.add_argument("--hand-hz", type=float, default=19, help="vision/hand rate (contract >= 10; 30 = every frame, runs the Pi hot)")
 ap.add_argument("--no-tools", action="store_true")
 ap.add_argument("--no-hands", action="store_true")
 ap.add_argument("--no-side", action="store_true", help="don't use the side camera")
 ap.add_argument("--no-thermal", action="store_true", help="don't use the thermal camera")
 args = ap.parse_args()
+HAND_HZ = args.hand_hz
 
-TOOLS_HZ, HAND_HZ = 5, 30         # hands on every RealSense frame (30 fps); the contract asks for >= 10 Hz
+TOOLS_HZ = 5
 
 cam = Overhead()
 print(cam.info(), flush=True)
@@ -40,7 +42,7 @@ if not args.no_tools:
     tools = ToolFinder(cam)
 if not args.no_hands:
     from hands import HandFinder
-    hands = HandFinder(cam, side=not args.no_side, thermal=not args.no_thermal)
+    hands = HandFinder(cam, side=not args.no_side, thermal=not args.no_thermal, side_hz=HAND_HZ)
     print(hands.status(), flush=True)
 
 pub = None
@@ -125,7 +127,7 @@ try:
         draw = col.copy() if (args.show or args.snap or view_now) else None
         hand_ran = False
         if hands and now >= next_hand:
-            next_hand = now + 0.8 / HAND_HZ          # slack so frame jitter does not skip a frame
+            next_hand = max(next_hand + 1.0 / HAND_HZ, now - 0.5 / HAND_HZ)   # average HAND_HZ on the 30 fps frame grid
             last_msg = hands.find(col, dep, draw)
             send("vision/hand", last_msg)
             hand_ran = True
