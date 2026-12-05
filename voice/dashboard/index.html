@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Piezo Pizza · status</title>
+<!--
+  Status screen for the 7" display (task D8). Serve this folder from the Mac and open it
+  full screen on the Pi:  http://<Mac address>:8000/
+  It reads the broker's WebSocket port (9001) on the host it was served from.
+  URL options: ?broker=192.168.1.10  ?port=9001  ?mat=600x400 (mat size in mm, x by y)
+  No libraries: the small MQTT reader below is enough to subscribe (MQTT 3.1.1, QoS 0).
+-->
+<style>
+  :root {
+    --bg: #101317; --panel: #1a1f26; --line: #2a313b; --text: #eef1f5; --muted: #8b95a3;
+    --run: #1f9d55; --slow: #e8a317; --stop: #d7263d; --none: #4a525e;
+    --screwdriver: #e5484d; --cutter: #3e8ef7; --tool3: #30a46c;
+  }
+  * { box-sizing: border-box; margin: 0; }
+  html, body { height: 100%; background: var(--bg); color: var(--text);
+    font: 16px/1.25 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; overflow: hidden; }
+  body { display: grid; gap: 1.2vh 1.2vw; padding: 1.5vh 1.5vw;
+    grid-template-columns: 38fr 62fr; grid-template-rows: auto 1fr auto; }
+  header { grid-column: 1 / -1; display: flex; justify-content: space-between; align-items: center;
+    font-size: 2.6vh; color: var(--muted); }
+  header b { color: var(--text); font-weight: 650; }
+  .dot { display: inline-block; width: 1.4vh; height: 1.4vh; border-radius: 50%;
+    background: var(--stop); margin-right: .6vw; vertical-align: middle; }
+  .dot.on { background: var(--run); }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 1.2vh;
+    padding: 1.4vh 1.4vw; min-height: 0; min-width: 0; }
+  .label { font-size: 1.9vh; text-transform: uppercase; letter-spacing: .08em; color: var(--muted);
+    margin-bottom: .6vh; }
+
+  #safety { grid-row: 2 / 4; display: flex; flex-direction: column; justify-content: center;
+    align-items: center; text-align: center; background: var(--none); border: none;
+    transition: background .15s; }
+  #safety .label { color: rgba(255,255,255,.8); }
+  #safetyWord { font-size: 15vh; font-weight: 800; letter-spacing: .02em; line-height: 1; }
+  #safetyWord.small { font-size: 8vh; }
+  #safetyReason { font-size: 3.2vh; margin-top: 1.4vh; min-height: 4vh; font-weight: 600; }
+  #hand { font-size: 2.6vh; margin-top: 3vh; padding: .8vh 1.2vw; border-radius: .8vh;
+    background: rgba(0,0,0,.22); }
+  body.RUN #safety { background: var(--run); }
+  body.SLOW #safety { background: var(--slow); color: #1b1300; }
+  body.SLOW #safety .label { color: rgba(0,0,0,.65); }
+  body.STOP #safety { background: var(--stop); }
+
+  #right { display: grid; gap: 1.2vh; grid-template-rows: auto 1fr; min-height: 0; }
+  #heardRow { display: grid; grid-template-columns: 1fr auto; gap: 1vw; align-items: end; }
+  #heard { font-size: 3.6vh; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #heard.empty { color: var(--muted); font-weight: 400; }
+  #command { font-size: 3vh; font-weight: 750; padding: .6vh 1vw; border-radius: .8vh;
+    background: var(--line); white-space: nowrap; }
+  #command.fresh { background: var(--text); color: var(--bg); }
+  #heardAge { font-size: 1.8vh; color: var(--muted); margin-top: .4vh; }
+
+  #matPanel { display: flex; flex-direction: column; min-height: 0; }
+  #matWrap { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; }
+  #mat { width: 100%; height: 100%; }
+  #mat.stale { opacity: .35; }
+
+  #bottom { grid-column: 2; display: grid; grid-template-columns: 1fr 1fr 1.4fr; gap: 1.2vw; }
+  .value { font-size: 3vh; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sub { font-size: 2vh; color: var(--muted); margin-top: .3vh; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #says { white-space: normal; font-size: 2.8vh; display: -webkit-box; -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical; }
+  .ok { color: #5ad18f; } .fail { color: #ff6b7a; }
+</style>
+</head>
+<body class="NONE">
+  <header>
+    <div><b>Piezo Pizza</b> · workshop assistant arm</div>
+    <div><span class="dot" id="conn"></span><span id="connText">connecting…</span></div>
+  </header>
+
+  <section class="panel" id="safety">
+    <div class="label">Safety</div>
+    <div id="safetyWord" class="small">NO SIGNAL</div>
+    <div id="safetyReason">waiting for the safety supervisor</div>
+    <div id="hand">Hand: no data</div>
+  </section>
+
+  <div id="right">
+    <section class="panel">
+      <div class="label">Heard</div>
+      <div id="heardRow">
+        <div id="heard" class="empty">Say "cutter, please"</div>
+        <div id="command">—</div>
+      </div>
+      <div id="heardAge">&nbsp;</div>
+    </section>
+    <section class="panel" id="matPanel">
+      <div class="label">Tools on the mat</div>
+      <div id="matWrap"><svg id="mat" preserveAspectRatio="xMidYMid meet"></svg></div>
+    </section>
+  </div>
+
+  <div id="bottom">
+    <section class="panel">
+      <div class="label">Arm</div>
+      <div class="value" id="arm">no data</div>
+      <div class="sub" id="armSub">&nbsp;</div>
+    </section>
+    <section class="panel">
+      <div class="label">Gripper</div>
+      <div class="value" id="grip">no data</div>
+      <div class="sub" id="gripSub">&nbsp;</div>
+    </section>
+    <section class="panel">
+      <div class="label">Robot says</div>
+      <div class="value" id="says">—</div>
+    </section>
+  </div>
+
+<script>
+"use strict";
+const params = new URLSearchParams(location.search);
+const BROKER = params.get("broker") || location.hostname || "localhost";
+const PORT = params.get("port") || "9001";
+const [MAT_W, MAT_H] = (params.get("mat") || "600x400").split("x").map(Number);
+const TOPICS = ["safety/state", "safety/estop", "vision/hand", "vision/tools",
+                "voice/intent", "arm/status", "arm/cmd", "gripper/state", "ui/say"];
+const STALE_MS = { "safety/state": 1000, "vision/hand": 1000, "vision/tools": 2000,
+                   "arm/status": 2000, "gripper/state": 1000 };
+const TOOL_NAMES = { screwdriver: "screwdriver", cutter: "cutter", tool3: "pliers" };
+const REASONS = { hand_in_work_zone: "Hand in the work zone", estop: "Stop button pressed",
+                  heartbeat_lost: "Lost contact" };
+const ACTIONS = { home: "Going home", pick_from_holder: "Taking a tool from its holder",
+                  go_handover: "Handing over", pick_at: "Picking up a tool", place_in_holder: "Putting a tool back" };
+
+// ---- tiny MQTT 3.1.1 subscriber over WebSocket -------------------------------
+function mqttSubscribe(url, topics, onMessage, onState) {
+  const enc = new TextEncoder(), dec = new TextDecoder();
+  const str = s => { const b = enc.encode(s); return [b.length >> 8, b.length & 255, ...b]; };
+  const varlen = n => { const out = []; do { let d = n % 128; n = Math.floor(n / 128);
+    if (n > 0) d |= 128; out.push(d); } while (n > 0); return out; };
+  const packet = (head, body) => new Uint8Array([head, ...varlen(body.length), ...body]);
+  let ws, buf = new Uint8Array(0), pinger;
+
+  function open() {
+    ws = new WebSocket(url, "mqtt");
+    ws.binaryType = "arraybuffer";
+    ws.onopen = () => ws.send(packet(0x10, [...str("MQTT"), 4, 0x02, 0, 30,
+                                            ...str("dash-" + Math.random().toString(16).slice(2, 10))]));
+    ws.onmessage = e => { const b = new Uint8Array(e.data), n = new Uint8Array(buf.length + b.length);
+                          n.set(buf); n.set(b, buf.length); buf = n; parse(); };
+    ws.onclose = () => { clearInterval(pinger); buf = new Uint8Array(0); onState(false); setTimeout(open, 1000); };
+    ws.onerror = () => ws.close();
+  }
+  function parse() {
+    while (buf.length >= 2) {
+      let i = 1, n = 0, mult = 1, d;
+      do { if (i >= buf.length) return; d = buf[i++]; n += (d & 127) * mult; mult *= 128; } while (d & 128);
+      if (buf.length < i + n) return;
+      const type = buf[0] >> 4, qos = (buf[0] >> 1) & 3, body = buf.subarray(i, i + n);
+      buf = buf.slice(i + n);
+      if (type === 2) {                       // CONNACK
+        if (body[1] !== 0) { ws.close(); return; }
+        ws.send(packet(0x82, [0, 1, ...topics.flatMap(t => [...str(t), 0])]));
+        pinger = setInterval(() => ws.readyState === 1 && ws.send(new Uint8Array([0xC0, 0])), 15000);
+        onState(true);
+      } else if (type === 3) {                // PUBLISH
+        const tl = (body[0] << 8) | body[1];
+        const topic = dec.decode(body.subarray(2, 2 + tl));
+        onMessage(topic, dec.decode(body.subarray(2 + tl + (qos ? 2 : 0))));
+      }
+    }
+  }
+  open();
+}
+
+// ---- state + rendering -------------------------------------------------------
+const $ = id => document.getElementById(id);
+const last = {};       // topic -> {msg, at}  (at = local receive time: no clock-skew issues)
+let lastIntentAt = 0;
+
+function onMessage(topic, text) {
+  let msg; try { msg = JSON.parse(text); } catch { return; }
+  last[topic] = { msg, at: performance.now() };
+  if (topic === "voice/intent") lastIntentAt = performance.now();
+  if (topic === "vision/tools") drawMat();
+  render();
+}
+
+function fresh(topic) {
+  const e = last[topic];
+  return e && performance.now() - e.at < (STALE_MS[topic] || Infinity) ? e.msg : null;
+}
+
+function render() {
+  // Safety: big word + colour. Missing or old = NO SIGNAL (the arm holds still then too).
+  const s = fresh("safety/state");
+  const state = s && ["RUN", "SLOW", "STOP"].includes(s.state) ? s.state : "NONE";
+  document.body.className = state;
+  $("safetyWord").textContent = state === "NONE" ? "NO SIGNAL" : state;
+  $("safetyWord").classList.toggle("small", state === "NONE");
+  $("safetyReason").textContent = state === "NONE" ? "waiting for the safety supervisor"
+    : state === "SLOW" ? "Slow: 30% speed" : (REASONS[s.reason] || s.reason || "");
+
+  const h = fresh("vision/hand");
+  $("hand").textContent = !h ? "Hand: no data"
+    : !h.present ? "Hand: none"
+    : `Hand: ${h.zone === "work" ? "in the work zone" : h.zone === "handover" ? "at the hand-over spot" : "seen"}`
+      + (h.dist_mm != null ? ` · ${Math.round(h.dist_mm)} mm` : "");
+
+  // Heard + command
+  const v = last["voice/intent"];
+  if (v) {
+    const m = v.msg;
+    $("heard").textContent = m.text ? (m.text.startsWith("[") ? m.text : `“${m.text}”`) : "—";
+    $("heard").classList.remove("empty");
+    $("command").textContent = (m.intent || "?").toUpperCase() + (m.tool ? " · " + (TOOL_NAMES[m.tool] || m.tool) : "");
+    const age = (performance.now() - lastIntentAt) / 1000;
+    $("command").classList.toggle("fresh", age < 3);
+    $("heardAge").textContent = age < 2 ? "just now" : age < 60 ? `${Math.round(age)} s ago` : `${Math.round(age / 60)} min ago`;
+  }
+
+  // Arm
+  const a = fresh("arm/status"), cmd = last["arm/cmd"]?.msg;
+  if (!a) { $("arm").textContent = "no data"; $("armSub").innerHTML = "&nbsp;"; }
+  else {
+    const what = ACTIONS[a.action] || a.action;
+    $("arm").textContent = a.busy ? (what || "Moving") : "Ready";
+    const tool = cmd && cmd.action === a.action && cmd.tool ? ` · ${TOOL_NAMES[cmd.tool] || cmd.tool}` : "";
+    $("armSub").innerHTML = a.busy ? (tool ? tool.slice(3) : "&nbsp;")
+      : a.result === "ok" ? `<span class="ok">done</span>${what ? " · " + what.toLowerCase() : ""}`
+      : a.result === "fail" ? `<span class="fail">failed</span>${what ? " · " + what.toLowerCase() : ""}` : "&nbsp;";
+  }
+
+  // Gripper
+  const g = fresh("gripper/state");
+  if (!g) { $("grip").textContent = "no data"; $("gripSub").innerHTML = "&nbsp;"; }
+  else {
+    $("grip").textContent = g.tug ? "Tug felt" : g.holding ? "Holding" : "Open";
+    $("gripSub").textContent = `open ${Math.round(g.pos_pct)}% · load ${Math.round(g.load_pct)}%`;
+  }
+
+  const say = last["ui/say"]?.msg;
+  if (say?.text) $("says").textContent = `“${say.text}”`;
+}
+
+// Mat map: mat frame x right, y up (towards marker 3); markers 0–3 at the corners.
+function drawMat() {
+  const svg = $("mat"), pad = 30;
+  svg.setAttribute("viewBox", `${-pad} ${-pad} ${MAT_W + 2 * pad} ${MAT_H + 2 * pad}`);
+  const Y = y => MAT_H - y;
+  const t = fresh("vision/tools");
+  svg.classList.toggle("stale", !t);
+  let out = `<rect x="0" y="0" width="${MAT_W}" height="${MAT_H}" rx="8" fill="#232a33" stroke="#3a4350" stroke-width="2"/>`;
+  [[0, 0], [MAT_W, 0], [MAT_W, MAT_H], [0, MAT_H]].forEach(([x, y], i) => {
+    out += `<rect x="${x - 25}" y="${Y(y) - 25}" width="50" height="50" fill="#0d0f12" stroke="#555" />`
+         + `<text x="${x}" y="${Y(y) + 9}" fill="#888" font-size="26" text-anchor="middle">${i}</text>`;
+  });
+  const tools = t?.tools || [];
+  for (const tool of tools) {
+    const x = tool.x_mm, y = Y(tool.y_mm), color = `var(--${tool.id}, #ccc)`;
+    out += `<g transform="translate(${x} ${y}) rotate(${-(tool.yaw_deg || 0)})">`
+         + `<rect x="-70" y="-11" width="140" height="22" rx="11" fill="${color}" opacity=".9"/>`
+         + `<rect x="10" y="-11" width="60" height="22" rx="11" fill="#000" opacity=".35"/></g>`
+         + `<text x="${x}" y="${y - 48}" fill="#eef1f5" font-size="30" font-weight="650" text-anchor="middle">`
+         + `${TOOL_NAMES[tool.id] || tool.id}</text>`;
+  }
+  if (!t) out += `<text x="${MAT_W / 2}" y="${MAT_H / 2 + 12}" fill="#8b95a3" font-size="34" text-anchor="middle">no camera data</text>`;
+  else if (!tools.length) out += `<text x="${MAT_W / 2}" y="${MAT_H / 2 + 12}" fill="#8b95a3" font-size="34" text-anchor="middle">all tools in their holders</text>`;
+  svg.innerHTML = out;
+}
+
+function setConn(on) {
+  $("conn").classList.toggle("on", on);
+  $("connText").textContent = on ? `live · ${BROKER}` : `no broker at ${BROKER}:${PORT}, retrying…`;
+}
+
+mqttSubscribe(`ws://${BROKER}:${PORT}`, TOPICS, onMessage, setConn);
+setInterval(() => { render(); drawMat(); }, 250);   // ages and staleness tick even with no messages
+drawMat();
+</script>
+</body>
+</html>
