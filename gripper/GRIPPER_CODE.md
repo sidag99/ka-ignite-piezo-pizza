@@ -25,6 +25,19 @@ python gripper.py --norma-core ~/path/to/norma-core --servo-id <ID from A>
 - `piezo_grace_s` (0.5): piezo presses right after arming are ignored (the arm's stop jerk). `piezo_enabled: false` turns the piezo off.
 - Use `-v` to watch the load numbers live while you test.
 
+## With the arm (how it runs for the demo)
+The **arm** (`arm/arm_node.py`) opens and closes the jaws during `pick_at`; this node does not close them.
+- After the arm grips, `gripper/state` says `holding: true` (jaws still and partly closed).
+- At the hand-over the orchestrator sends `release_on_tug` → this node lets go on a pull or a piezo `press` → `holding: false`.
+- Delicate tools: the **arm** stops closing on piezo `contact`. Which tools: `"stop_on_contact": true` in `limits.json` (now `pencil`, `lip_balm`, `delicate`); the arm reads this file at start. Or send `pick_at` with `"delicate": true`.
+- `closed_empty_pos` 0.80 = the arm's `GRIP_EMPTY_BELOW` (0.20 open): the padded jaws meet at ~0.83.
+- Sim: `a` = the arm closes the jaws, then `r`, then `p` or `k`.
+
+Run on the Mac next to Station, with the arm node:
+```
+python gripper/gripper.py --norma-core ~/path/to/norma-core --mqtt-host 192.168.10.27
+```
+
 ## Piezo pad (optional)
 The piezo Pico (`gripper/piezo/main.py`) publishes `gripper/piezo {level, contact, touch, press, ts}`.
 gripper.py uses it at two moments only:

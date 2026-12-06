@@ -19,12 +19,27 @@
       "close_step": 0.008,
       "hold_squeeze": 0.005,
       "stop_on_contact": true
+    },
+    "pencil": {
+      "limit_pct": 8,
+      "close_step": 0.008,
+      "hold_squeeze": 0.005,
+      "stop_on_contact": true
+    },
+    "lip_balm": {
+      "limit_pct": 8,
+      "close_step": 0.008,
+      "hold_squeeze": 0.005,
+      "stop_on_contact": true
+    },
+    "forceps": {
+      "limit_pct": 25
     }
   },
   "close_step": 0.02,
   "stall_gap": 0.08,
   "hold_squeeze": 0.02,
-  "closed_empty_pos": 0.95,
+  "closed_empty_pos": 0.8,
   "window_s": 0.5,
   "tug_time_s": 0.15,
   "tug_delta_pct": 15,
