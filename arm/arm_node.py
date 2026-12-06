@@ -64,6 +64,9 @@ VIA_TOL_STEPS = 60  # a waypoint on the way (not the end of a route) counts as p
                     # nudge at every 4 cm (Sun 6 Dec: "jerky, it keeps adjusting")
 SETTLE_S = 0.25
 IK_MARGIN_RAD = 0.0   # see StationMover.connect: nearest solution to the seed wins (3 deg was not enough: rest sits 2-3 deg from three limits)
+SYNC_SPEEDS = False       # scale each motor's speed and accel by its share so all arrive together? Off since Sun 6 Dec
+                          # 09:55 (user: the base turned much slower than before 06:31). Off = one speed and accel
+                          # for all (m2/m3 still at most HEAVY_MAX_SPEED), as before 06:31: the path can bend
 MIN_SYNC_SPEED = 20       # servo steps/s: the floor for a motor that barely moves (0 would mean full speed)
 HEAVY_MOTORS = (2, 3)     # shoulder and elbow: they shake the whole arm, so they keep the old (pre-1.5x) speed
 HEAVY_MAX_SPEED = 650     # (a ratio 650/975 until 09:45, when NORMAL_SPEED went to 450) user, Sun 6 Dec 08:50: "m2 and m3 can stay at the old speed while others can be faster".
@@ -77,7 +80,7 @@ FRESH_STATE_S = 0.15     # before a move, wait (up to 2 s) for motor state this 
                          # loop and Station's state goes stale (home failed: "latest motor state is 1420 ms old")
 SHOULDER_FIX_BELOW_M = 0.06   # the shoulder-overshoot correction only near the mat (goal tip lower than this);
                               # higher up a few mm don't matter and the extra move made every route stutter
-ACCEL = 6   # gentler starts and stops (10 until Sun 6 Dec 07:40: the arm swayed and vibrated at each one)
+ACCEL = 8   # (6 until Sun 6 Dec 09:55, user asked) gentler starts and stops (10 until Sun 6 Dec 07:40: the arm swayed and vibrated at each one)
 FLOW = False   # pass waypoints on the move (VIA_TOL_*)? Off since Sun 6 Dec 07:40: a new goal mid-swing shook
                # the arm ("better to stop and stabilize than moving and missing with jerky movements")
 FLOW_HIGH = True          # ...but pass planned waypoints high up (KD's note, Sun 6 Dec 09:10): pose to pose only, never
@@ -230,6 +233,11 @@ DANCE_KEYS: list[tuple[float, dict[int, float], float | None]] = (
 
 
 
+def plain_speeds(speed: int, motors) -> dict[int, int]:
+    """SYNC_SPEEDS off: the asked speed for every motor, the shoulder and elbow at most HEAVY_MAX_SPEED."""
+    return {m: max(1, round(min(speed, HEAVY_MAX_SPEED) if m in HEAVY_MOTORS else speed)) for m in motors}
+
+
 def synced_speeds(speed: int, shares: dict[int, float]) -> dict[int, int]:
     """Each motor's speed for a synced move: its share of the move's speed, where the move's speed is the asked one
     lowered just enough that the shoulder and elbow (HEAVY_MOTORS) turn no faster than HEAVY_MAX_SPEED."""
@@ -343,6 +351,11 @@ class StationMover:
         from elrobot_ik.station import registers as R
         from elrobot_ik.station.commands import drive_commands, sync_write
         cmds = drive_commands(bus_serial, goals, speed, accel)      # [torque, speed, accel, goal]
+        if not SYNC_SPEEDS:
+            self._shares = {}
+            cmds[1] = sync_write(bus_serial, R.ADDR_GOAL_SPEED,
+                                 [(m, v.to_bytes(2, "little")) for m, v in plain_speeds(speed, goals).items()])
+            return cmds
         try:
             bus = self.svc.resolve(self.serial)
             dist = {m: abs(g - bus.motor(m).steps) for m, g in goals.items()}
@@ -594,7 +607,8 @@ class StationMover:
             await self.client.send_commands([
                 sync_write(self.serial, R.ADDR_GOAL_SPEED,
                            [(m, v.to_bytes(2, "little")) for m, v in
-                            synced_speeds(speed, {m: shares.get(m, 1.0) for m in self._goals}).items()]),
+                            (synced_speeds(speed, {m: shares.get(m, 1.0) for m in self._goals}) if SYNC_SPEEDS
+                             else plain_speeds(speed, self._goals)).items()]),
                 goal_command(self.serial, self._goals)])
 
     async def set_jaw_torque(self, limit: int) -> None:
