@@ -718,10 +718,11 @@ class ArmNode:
     async def _run(self, cmd: dict) -> None:
         try:
             self.delicate = False             # _pick_steps sets it for a delicate pick_at
+            planned_from = time.monotonic()
             steps = self._plan(cmd)
             missing = [n for kind, n in steps if kind in ("pose", "slow_pose", "approach", "dance_pose", "dance_climb")
                        and n not in self.poses]
-            if cmd.get("action") in ("pick_at", "hover_at", "place_in_holder"):
+            if cmd.get("action") in ("pick_at", "hover_at", "place_in_holder") or time.monotonic() - planned_from > 0.05:
                 await asyncio.sleep(0.15)  # the IK solves blocked the loop: let the newest safety/state arrive
             if missing:
                 raise StopMove(f"positions not taught yet: {', '.join(missing)}")
