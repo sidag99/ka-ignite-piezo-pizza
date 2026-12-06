@@ -1344,14 +1344,14 @@ class ArmNode:
                     await self.mover.hold()
                 except Exception:
                     pass
+            if self.result == "fail" and self.pick_dist is not None:
+                self._log_pick_fail(cmd)      # before the torque comes down: log what the pick had
             try:                              # back to normal once the tip is in close again
                 here = math.hypot(*self.mover.tcp(self.mover.current())[:2])
                 if m2_torque_for(here) < (self.m2_torque or M2_TORQUE_NORMAL):
                     await self._m2_torque(m2_torque_for(here))
             except Exception as e:
                 print(f"  m2/m3 torque: couldn't set it back ({e!r})", flush=True)
-            if self.result == "fail" and self.pick_dist is not None:
-                self._log_pick_fail(cmd)
             self.busy = False
             print(f"{time.strftime('%H:%M:%S')} {self.action}: {self.result}" + (f" ({self.reason})" if self.reason else ""), flush=True)
             if self.timing:      # where the time went, s per step (~ = passed through)
