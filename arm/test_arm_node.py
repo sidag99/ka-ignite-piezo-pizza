@@ -454,7 +454,7 @@ def test_shoulder_that_stops_short_forward_gets_one_correction_back():
         real_move = mover.move
         sagged = {"n": 0}
 
-        async def sagging_move(angles, speed, accel=10, via=False):
+        async def sagging_move(angles, speed, accel=10, via=False, **kw):
             r = await real_move(angles, speed, accel)
             if 2 in angles and sagged["n"] == 0:      # the first arm move: the shoulder leans 0.2 rad further
                 sagged["n"] += 1
@@ -477,7 +477,7 @@ def test_shoulder_overshoot_high_above_the_mat_is_left_alone():
         node, mover, _ = make(move_time_s=0.02)
         real_move = mover.move
 
-        async def sagging_move(angles, speed, accel=10, via=False):
+        async def sagging_move(angles, speed, accel=10, via=False, **kw):
             r = await real_move(angles, speed, accel)
             if 2 in angles:
                 mover.angles[1] += 0.2
@@ -499,7 +499,7 @@ def test_route_waypoints_are_passed_through_and_the_end_settles():
         vias = []
         real_move = mover.move
 
-        async def watch(angles, speed, accel=10, via=False):
+        async def watch(angles, speed, accel=10, via=False, **kw):
             vias.append(via)
             return await real_move(angles, speed, accel)
         mover.move = watch

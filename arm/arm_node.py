@@ -56,7 +56,9 @@ ARM_ID = "5B61034636"
 ARM_MOTORS = (1, 2, 3, 4, 5, 6, 7)  # 8 is the gripper
 SAFETY_MAX_AGE_S = 0.3
 SLOW_FACTOR = 0.3  # SLOW = at most 30% speed
-NORMAL_SPEED = 500  # servo steps/s (300 until Sun 6 Dec 04:45, 400 until 06:15: too slow)
+NORMAL_SPEED = 650  # servo steps/s (300 until Sun 6 Dec 04:45, 400 until 06:15, 500 until 07:10: too slow)
+VIA_TOL_HIGH_STEPS = 160   # high up (both ends above THIN_LOW_Z_M): the next goal goes out before the servo
+                           # brakes (650 steps/s at accel 10-12 needs ~150-210 steps): one flowing move, no dip
 VIA_TOL_STEPS = 60  # a waypoint on the way (not the end of a route) counts as passed this close (~5 deg per
                     # joint): the next goal goes out while still moving, so routes flow instead of stop-settle-
                     # nudge at every 4 cm (Sun 6 Dec: "jerky, it keeps adjusting")
@@ -453,13 +455,21 @@ class StationMover:
                 return
             await asyncio.sleep(0.02)
 
-    async def move(self, angles: dict[int, float], speed: int, accel: int = ACCEL, via: bool = False) -> str:
+    async def move(self, angles: dict[int, float], speed: int, accel: int = ACCEL, via: bool = False,
+                   via_tol: int = VIA_TOL_STEPS, nudge: bool = True) -> str:
         bus = self._bus()
         self._goals = goals = {m: self.svc.mapper.angle_to_steps(m - 1, a, bus.motor(m))
                                for m, a in self._to_servo(angles).items()}
         if not via:
-            async with self.svc._exclusive(self.serial) as ticket:
-                result = await self.svc._execute(bus, goals, speed, accel, ticket)
+            import dataclasses
+            keep = self.svc.settings
+            if not nudge:       # the IK API re-sends a goal the servos stopped short of: small extra jerks
+                self.svc.settings = dataclasses.replace(keep, max_nudges=0)
+            try:
+                async with self.svc._exclusive(self.serial) as ticket:
+                    result = await self.svc._execute(bus, goals, speed, accel, ticket)
+            finally:
+                self.svc.settings = keep
             return result.status
         # on the way: send the goal and return once close (VIA_TOL_STEPS) while still moving; no settle, no nudges
         from elrobot_ik.station.commands import drive_commands
@@ -476,7 +486,7 @@ class StationMover:
             if age is not None and age <= self.svc.settings.stale_after_ms:
                 b = self.svc.resolve(self.serial)
                 now = {m: b.motor(m).steps for m in goals}
-                if all(abs(now[m] - g) <= VIA_TOL_STEPS for m, g in goals.items()):
+                if all(abs(now[m] - g) <= via_tol for m, g in goals.items()):
                     return "reached"
                 if last is None or any(abs(now[m] - last[m]) > 2 for m in goals):
                     still_since = time.monotonic()
@@ -588,7 +598,8 @@ class FakeMover:
         for m, a in angles.items():
             self.angles[m - 1] = a
 
-    async def move(self, angles: dict[int, float], speed: int, accel: int = ACCEL, via: bool = False) -> str:
+    async def move(self, angles: dict[int, float], speed: int, accel: int = ACCEL, via: bool = False,
+                   via_tol: int = VIA_TOL_STEPS, nudge: bool = True) -> str:
         self.log.append(("move", dict(angles), speed))
         if self.verbose:
             print(f"  [fake arm] move {sorted(angles)} at speed {speed}")
@@ -687,6 +698,7 @@ class ArmNode:
         self.piezo_seen_at: float | None = None
         self.arm_tool: str | None = None      # the two-armed tool _find_arm looks for (its length)
         self.aim_one_arm = False              # aim at the tool strip nearest the jaws' middle (one handle)
+        self.timing: list[str] = []           # per action: seconds per step, printed at the end
         self.hold_ref: int | None = None      # gripper/aim near_px right after the jaws closed on a tool
         self.aim: dict | None = None          # newest gripper/aim and when it came
         self.aim_at: float | None = None
@@ -1051,6 +1063,7 @@ class ArmNode:
     async def _run(self, cmd: dict) -> None:
         try:
             self.delicate = False             # _pick_steps sets it for a delicate pick_at
+            self.timing = []
             planned_from = time.monotonic()
             # the arm is still while it plans: plan from one reading. The solves block the loop, so the motor
             # state goes stale part way (home from the mat failed on it, Sun 6 Dec 06:22)
@@ -1059,6 +1072,7 @@ class ArmNode:
                 steps = self._plan(cmd)
             finally:
                 self.mover.planning_from = None
+            self.timing.append(f"plan {time.monotonic() - planned_from:.1f}")
             missing = [n for kind, n in steps if kind in ("pose", "slow_pose", "approach", "dance_pose", "dance_climb")
                        and n not in self.poses]
             if cmd.get("action") in ("pick_at", "hover_at", "place_in_holder") or time.monotonic() - planned_from > 0.05:
@@ -1075,6 +1089,8 @@ class ArmNode:
         finally:
             self.busy = False
             print(f"{time.strftime('%H:%M:%S')} {self.action}: {self.result}" + (f" ({self.reason})" if self.reason else ""), flush=True)
+            if self.timing:      # where the time went, s per step (~ = passed through)
+                print(f"  took {time.monotonic() - planned_from:.1f} s: " + ", ".join(self.timing), flush=True)
             self.publish("arm/status", self.status())
 
     async def _dance_flow(self, slow_asked: bool) -> None:
@@ -1114,6 +1130,7 @@ class ArmNode:
         through (VIA_TOL_STEPS): the arm flows along a route and settles at its end. Each run of planned
         waypoints is first thinned (_thin) from where it starts."""
         steps = self._thinned(list(steps))     # before anything moves: thinning blocks the loop ~1 s
+        checked = self._prechecked(steps)      # the collision checks too (14 ms a sample): none between waypoints
         await self._fresh_gate()               # ...so the last safety/state went stale meanwhile: wait for a new one
         for i in range(len(steps)):
             kind, arg = steps[i]
@@ -1121,7 +1138,30 @@ class ArmNode:
             via = (isinstance(arg, str) and arg not in self.taught
                    and ((kind in ("pose", "slow_pose") and nxt in ("pose", "slow_pose"))
                         or (kind == "approach" and nxt == "approach")))
-            await self._step(kind, arg, slow_asked, via=via)
+            t0 = self.clock()
+            await self._step(kind, arg, slow_asked, via=via, checked=i in checked)
+            self.timing.append(f"{arg if isinstance(arg, str) else kind}{'~' if via else ''} {self.clock() - t0:.1f}")
+
+    def _prechecked(self, steps: list[tuple[str, object]]) -> set[int]:
+        """Indices of pose moves whose straight joint path from the pose before them (a planned or taught pose
+        right before, jaw-only steps between) checks clear now, while the arm is still. One that doesn't: StopMove
+        before anything moves. The rest (first move, after an aim) are checked live from where the arm is."""
+        out, prev = set(), None
+        for i, (kind, arg) in enumerate(steps):
+            if kind in ("grip", "jaw"):
+                continue
+            if kind in POSE_KINDS and isinstance(arg, str) and arg in self.poses:
+                if prev is not None:
+                    target = list(self.poses[arg])
+                    target[7] = prev[7]
+                    problem = self.mover.segment_problem(prev, target)
+                    if problem:
+                        raise StopMove(f"{arg}: {problem}")
+                    out.add(i)
+                prev = list(self.poses[arg])
+            else:
+                prev = None
+        return out
 
     async def _fresh_gate(self, timeout_s: float = FRESH_GATE_WAIT_S) -> None:
         """Wait (still) up to timeout_s for a fresh RUN/SLOW. After a computation that blocked the loop, the
@@ -1187,7 +1227,7 @@ class ArmNode:
                 return False
         return self.mover.segment_problem(a, b) is None
 
-    async def _step(self, kind: str, arg, slow_asked: bool, via: bool = False) -> None:
+    async def _step(self, kind: str, arg, slow_asked: bool, via: bool = False, checked: bool = False) -> None:
         if not self.gate.allows(self.clock()):
             raise StopMove(f"safety: {self.gate.why_not(self.clock())}")
         if hasattr(self.mover, "fresh"):
@@ -1219,7 +1259,7 @@ class ArmNode:
         if kind in ("pose", "slow_pose", "approach", "dance_pose", "dance_climb"):
             target = list(self.poses[arg])
             target[7] = self.mover.current()[7]  # the jaws keep their opening while the arm moves
-            problem = self.mover.path_problem(target)
+            problem = None if checked else self.mover.path_problem(target)
             if problem and kind == "dance_pose":
                 print(f"  dance: skipping {arg} ({problem})", flush=True)
                 return
@@ -1233,7 +1273,13 @@ class ArmNode:
         # the dance stays high above the table (from upright); the rest pose lies on the table by design (its jaw
         # tips read -0.1 to -0.5 mm there: home failed 4 times on that, Sun 6 Dec 05:57)
         guard = not kind.startswith("dance") and arg not in ("rest", "home")
-        status = await self._drive(goals, slow_asked, factor_asked, base, accel, tip_guard=guard, via=via)
+        via_tol = VIA_TOL_STEPS
+        if via and min(self.mover.tcp(self.mover.current())[2], self.mover.tcp(target)[2]) > THIN_LOW_Z_M:
+            via_tol = VIA_TOL_HIGH_STEPS
+        # the settle-and-nudge (servos stop short under load) only where it counts: the bottom of the way down
+        nudge = kind == "approach"
+        status = await self._drive(goals, slow_asked, factor_asked, base, accel, tip_guard=guard, via=via,
+                                   via_tol=via_tol, nudge=nudge)
         if status == "floor":                 # held: the tips were sinking into the table
             await self._tip_above_table(arg, goals, slow_asked)
             status = await self._drive(goals, slow_asked, factor_asked, base, accel)
@@ -1276,7 +1322,7 @@ class ArmNode:
 
     async def _drive(self, goals: dict[int, float], slow_asked: bool, factor_asked: float = 1.0,
                      base: int = NORMAL_SPEED, accel: int = ACCEL, stop_when=None, tip_guard: bool = True,
-                     via: bool = False) -> str:
+                     via: bool = False, via_tol: int = VIA_TOL_STEPS, nudge: bool = True) -> str:
         """One move, watched every 50 ms: the safety gate closing holds the arm and fails the action.
         stop_when() turning true holds everything where it is and returns "contact" (the piezo)."""
         if not self.gate.allows(self.clock()):
@@ -1291,8 +1337,8 @@ class ArmNode:
             goal_tip = self.mover.tcp(whole)[2]
             if goal_tip < TIP_FLOOR_M - 1e-9 and goal_tip < start_tip - 1e-9:   # lower, and below the table
                 raise StopMove(f"refused: that move puts the jaw tips {goal_tip * 1000:.0f} mm below the table")
-        move = asyncio.ensure_future(self.mover.move(goals, speed, accel, via=True) if via
-                                     else self.mover.move(goals, speed, accel))
+        move = asyncio.ensure_future(self.mover.move(goals, speed, accel, via=True, via_tol=via_tol) if via
+                                     else self.mover.move(goals, speed, accel, nudge=nudge))
         while not move.done():
             await asyncio.wait({move}, timeout=WATCH_PERIOD_S)
             if move.done():
@@ -1469,8 +1515,8 @@ class ArmNode:
             if self.aim_at is not None and self.aim_at >= arrived + AIM_SETTLE_S:
                 off = self.aim.get("offset_px")
                 groups = self._groups()
-                if self.aim_one_arm and groups:     # stay on the handle chosen, not the bigger strip
-                    off = min((g[0] for g in groups), key=abs)
+                if groups:     # the strip nearest the jaws' middle (where vision put the tool), not the biggest one
+                    off = min((g[0] for g in groups), key=abs)    # (07:00-07:02 Sun: 3 picks aimed 40+ mm off at a bigger strip)
                 return True, (float(off) if isinstance(off, (int, float)) else None)
             await asyncio.sleep(WATCH_PERIOD_S)
         return False, None
@@ -1499,7 +1545,8 @@ class ArmNode:
             d = off * AIM_MM_PER_PX / 1000.0
             x, y = x + d * math.cos(yaw), y + d * math.sin(yaw)
             if math.hypot(x - x0, y - y0) > AIM_MAX_M:
-                raise StopMove(f"aim: the tool is over {AIM_MAX_M * 1000:.0f} mm from where vision saw it")
+                raise StopMove(f"aim: the tool is over {AIM_MAX_M * 1000:.0f} mm from where vision saw it "
+                               f"(strips at {[round(g[0]) for g in self._groups()]} px)")
             print(f"  aim: tool {off:+.0f} px off the jaws' middle: moving {d * 1000:+.0f} mm across", flush=True)
             self._solve_down(name, (x, y), z_low, [yaw], self.mover.current(), rises=(rise,))   # the whole line, so the way up is high again
             await asyncio.sleep(0.15)    # the solves blocked the loop: let the newest safety/state arrive

@@ -270,6 +270,25 @@ def test_aim_refuses_a_tool_far_from_where_vision_saw_it(monkeypatch):
     asyncio.run(go())
 
 
+def test_aim_goes_for_the_strip_nearest_the_middle_not_the_biggest(monkeypatch):
+    # 07:00-07:02 Sun: offset_px named a bigger strip 40+ mm off; the tool was the strip near the middle
+    import arm_node
+    monkeypatch.setattr(arm_node, "AIM_SETTLE_S", 0.05)
+    async def go():
+        node, mover = make()
+        node.on_message("safety/state", json.dumps({"state": "RUN", "ts": time.time()}).encode())
+        node.on_message("arm/cmd", json.dumps(pick()).encode())
+        while node.busy:
+            off = (0.156 - mover.current()[0]) * 1000.0 / arm_node.AIM_MM_PER_PX
+            node.on_message("gripper/aim", json.dumps({"offset_px": 180.0, "groups": [[off, 30], [180.0, 90]],
+                                                       "ts": time.time()}).encode())
+            node.on_message("safety/state", json.dumps({"state": "RUN", "ts": time.time()}).encode())
+            await asyncio.sleep(0.01)
+        assert node.result == "ok", node.reason
+        assert node.poses["_pick_down"][0] == pytest.approx(0.156, abs=0.004)
+    asyncio.run(go())
+
+
 def test_pick_from_low_rises_straight_up_then_crosses_high_never_upright():
     async def go():
         node, mover = make()
@@ -291,7 +310,7 @@ def test_jaws_stopped_on_the_tool_count_as_a_grip_even_on_timeout():
         node, mover = make()
         real = mover.move
 
-        async def move(angles, speed, accel=10, via=False):
+        async def move(angles, speed, accel=10, via=False, **kw):
             r = await real(angles, speed, accel)
             return "timeout" if r == "stalled" else r
         mover.move = move
@@ -519,7 +538,7 @@ class SaggingMover(FakeMover):
         a = angles if angles is not None else self.angles
         return [a[0], 0.0, a[2] - 0.05 * a[1]]
 
-    async def move(self, angles, speed, accel=None, via=False):
+    async def move(self, angles, speed, accel=None, via=False, **kw):
         r = await super().move(angles, speed) if accel is None else await super().move(angles, speed, accel)
         if 2 in angles and angles.get(3, 1.0) < 0.009 and not self.sagged:
             self.sagged = True
