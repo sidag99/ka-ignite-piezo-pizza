@@ -510,3 +510,21 @@ def test_route_waypoints_are_passed_through_and_the_end_settles():
         await node._steps([("pose", "_x0"), ("pose", "_x1"), ("pose", "_x2"), ("slow_pose", "rest")], False)
         assert vias == [True, True, True, False]
     asyncio.run(go())
+
+
+def test_every_motor_arrives_together():
+    """Each motor's speed and acceleration scale with its turn, so the arm follows the planned joint path
+    (one speed for all bent the way home down to the mat, Sun 6 Dec 06:22)."""
+    import types
+    pytest.importorskip("elrobot_ik")
+    from elrobot_ik.station import registers as R
+    steps = {1: 1000, 2: 2000, 3: 3000}
+    bus = types.SimpleNamespace(motor=lambda m: types.SimpleNamespace(steps=steps[m]))
+    import arm_node
+    mover = arm_node.StationMover(types.SimpleNamespace(resolve=lambda s: bus), None, "X")
+    cmds = mover.synced_drive_commands("X", {1: 1400, 2: 2100, 3: 3000}, 500, 40)
+    speed = {w.motor_id: int.from_bytes(w.value, "little") for w in cmds[1].sync_write.motors}
+    accel = {w.motor_id: w.value[0] for w in cmds[2].sync_write.motors}
+    assert cmds[1].sync_write.address == R.ADDR_GOAL_SPEED and cmds[2].sync_write.address == R.ADDR_ACCEL
+    assert speed == {1: 500, 2: 125, 3: arm_node.MIN_SYNC_SPEED}
+    assert accel == {1: 40, 2: 10, 3: 1}

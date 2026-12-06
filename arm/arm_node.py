@@ -60,7 +60,12 @@ NORMAL_SPEED = 500  # servo steps/s (300 until Sun 6 Dec 04:45, 400 until 06:15:
 VIA_TOL_STEPS = 60  # a waypoint on the way (not the end of a route) counts as passed this close (~5 deg per
                     # joint): the next goal goes out while still moving, so routes flow instead of stop-settle-
                     # nudge at every 4 cm (Sun 6 Dec: "jerky, it keeps adjusting")
-SETTLE_S = 0.25     # the IK service: positions unchanged this long = stopped (its default 0.4 s)
+SETTLE_S = 0.25
+MIN_SYNC_SPEED = 20       # servo steps/s: the floor for a motor that barely moves (0 would mean full speed)
+# Every move gives each motor its own speed and acceleration, in proportion to how far it turns, so all arrive
+# together and the arm follows the straight joint path the planner checked. One speed for all (the IK API's way)
+# let the small turns finish first: crossing home from the hand-over (30-40 deg per waypoint) bent the path down
+# until the jaws touched the mat (Sun 6 Dec 06:22).     # the IK service: positions unchanged this long = stopped (its default 0.4 s)
 FRESH_STATE_S = 0.15     # before a move, wait (up to 2 s) for motor state this fresh: long IK planning holds the
                          # loop and Station's state goes stale (home failed: "latest motor state is 1420 ms old")
 SHOULDER_FIX_BELOW_M = 0.06   # the shoulder-overshoot correction only near the mat (goal tip lower than this);
@@ -266,14 +271,41 @@ class StationMover:
         if not await client.wait_frame(10):
             raise SystemExit(f"No motor state from Station at {station_url}")
         model = await asyncio.to_thread(ElrobotModel)  # keep the Station link alive while it loads
-        return cls(ArmService.build(client, settings, model), client, serial)
+        mover = cls(ArmService.build(client, settings, model), client, serial)
+        import elrobot_ik.service as service_module
+        service_module.drive_commands = mover.synced_drive_commands   # the IK API's moves too
+        return mover
+
+    def synced_drive_commands(self, bus_serial: str, goals: dict[int, int], speed: int, accel: int) -> list:
+        """drive_commands with each motor's speed and acceleration scaled by its share of the longest turn."""
+        from elrobot_ik.station import registers as R
+        from elrobot_ik.station.commands import drive_commands, sync_write
+        cmds = drive_commands(bus_serial, goals, speed, accel)      # [torque, speed, accel, goal]
+        try:
+            bus = self.svc.resolve(self.serial)
+            dist = {m: abs(g - bus.motor(m).steps) for m, g in goals.items()}
+        except Exception:
+            return cmds
+        far = max(dist.values(), default=0)
+        if far <= 0 or len(goals) < 2:
+            return cmds
+        self._shares = {m: d / far for m, d in dist.items()}
+        cmds[1] = sync_write(bus_serial, R.ADDR_GOAL_SPEED,
+                             [(m, max(MIN_SYNC_SPEED, round(speed * k)).to_bytes(2, "little")) for m, k in self._shares.items()])
+        if accel > 0:                                               # 0 = no ramp at all: leave it alone
+            cmds[2] = sync_write(bus_serial, R.ADDR_ACCEL, [(m, bytes([max(1, round(accel * k))])) for m, k in self._shares.items()])
+        return cmds
 
     def _bus(self):
         bus = self.svc.resolve(self.serial)
         self.svc._require_movable(bus)
         return bus
 
+    planning_from: list[float] | None = None   # ArmNode._run plans from this one reading
+
     def current(self) -> list[float]:
+        if self.planning_from is not None:
+            return list(self.planning_from)
         q = list(self.svc._current_angles(self._bus()))
         for m, off in JOINT_OFFSET_RAD.items():
             q[m - 1] += off
@@ -421,7 +453,7 @@ class StationMover:
         # on the way: send the goal and return once close (VIA_TOL_STEPS) while still moving; no settle, no nudges
         from elrobot_ik.station.commands import drive_commands
         async with self.svc._exclusive(self.serial) as ticket:
-            *setup, goal = drive_commands(self.serial, goals, speed, accel)
+            *setup, goal = self.synced_drive_commands(self.serial, goals, speed, accel)
             await self.svc._send(setup)
             await self.svc._send([goal])
         end = time.monotonic() + 8.0
@@ -457,10 +489,14 @@ class StationMover:
 
     async def set_speed(self, speed: int) -> None:
         """Change the speed of the move in flight (servos take it on the next goal write)."""
-        from elrobot_ik.station.commands import goal_command, speed_command
+        from elrobot_ik.station import registers as R
+        from elrobot_ik.station.commands import goal_command, sync_write
         if self._goals:
-            await self.client.send_commands([speed_command(self.serial, list(self._goals), speed),
-                                             goal_command(self.serial, self._goals)])
+            shares = getattr(self, "_shares", {})
+            await self.client.send_commands([
+                sync_write(self.serial, R.ADDR_GOAL_SPEED,
+                           [(m, max(MIN_SYNC_SPEED, round(speed * shares.get(m, 1.0))).to_bytes(2, "little")) for m in self._goals]),
+                goal_command(self.serial, self._goals)])
 
     async def hold(self) -> None:
         """Freeze every motor, jaws included, where it is now; supersedes the move in flight. Torque stays on."""
@@ -931,7 +967,15 @@ class ArmNode:
             return route + down + [("slow_pose", home)]
         except StopMove as e:
             print(f"  home: {e}: the lower way", flush=True)
-        route = [] if after is not None else self._rise()[0]
+        try:
+            route = [] if after is not None else self._rise()[0]
+        except StopMove as e:
+            # lying where nothing solves (on its side at the mat's far edge after the jaws touched down, Sun 6 Dec
+            # 06:22): straight to upright in joint space, if that way only lifts the jaws, then down the old way
+            if "upright" in self.poses and self._lifts_to("upright"):
+                print(f"  home: {e}: straight up to upright instead", flush=True)
+                return [("pose", "upright"), ("slow_pose", home)]
+            raise
         for top in LIFT_Z_M:
             angles, why = self.mover.solve_tcp((hx, hy, top), self._wrist_yaw(self.poses[home]), self.poses[home])
             if angles is not None and why is None:
@@ -940,6 +984,15 @@ class ArmNode:
                 return route + [("pose", "_above_home"), ("slow_pose", home)]
         # can't solve above home: the old way, through upright
         return route + ([("pose", "upright")] if "upright" in self.poses else []) + [("slow_pose", home)]
+
+    def _lifts_to(self, name: str) -> bool:
+        """The straight joint path from here to the pose never takes the jaw tips lower than they are, and is clear."""
+        now, goal = self.mover.current(), self.poses[name]
+        start = self.mover.tcp(now)[2]
+        for t in range(1, 21):
+            if self.mover.tcp([p + (q - p) * t / 20 for p, q in zip(now, goal)])[2] < min(start, TIP_FLOOR_M) - 0.002:
+                return False
+        return self.mover.segment_problem(now, goal) is None
 
     def _near(self, name: str, tol_rad: float = HOME_TOLERANCE_RAD) -> bool:
         if name not in self.poses:
@@ -951,7 +1004,13 @@ class ArmNode:
         try:
             self.delicate = False             # _pick_steps sets it for a delicate pick_at
             planned_from = time.monotonic()
-            steps = self._plan(cmd)
+            # the arm is still while it plans: plan from one reading. The solves block the loop, so the motor
+            # state goes stale part way (home from the mat failed on it, Sun 6 Dec 06:22)
+            self.mover.planning_from = self.mover.current()
+            try:
+                steps = self._plan(cmd)
+            finally:
+                self.mover.planning_from = None
             missing = [n for kind, n in steps if kind in ("pose", "slow_pose", "approach", "dance_pose", "dance_climb")
                        and n not in self.poses]
             if cmd.get("action") in ("pick_at", "hover_at", "place_in_holder") or time.monotonic() - planned_from > 0.05:
