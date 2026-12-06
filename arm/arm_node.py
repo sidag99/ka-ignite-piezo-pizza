@@ -56,7 +56,15 @@ ARM_ID = "5B61034636"
 ARM_MOTORS = (1, 2, 3, 4, 5, 6, 7)  # 8 is the gripper
 SAFETY_MAX_AGE_S = 0.3
 SLOW_FACTOR = 0.3  # SLOW = at most 30% speed
-NORMAL_SPEED = 400  # servo steps/s (300 until Sun 6 Dec 04:45: the hand-over trip took too long)
+NORMAL_SPEED = 500  # servo steps/s (300 until Sun 6 Dec 04:45, 400 until 06:15: too slow)
+VIA_TOL_STEPS = 60  # a waypoint on the way (not the end of a route) counts as passed this close (~5 deg per
+                    # joint): the next goal goes out while still moving, so routes flow instead of stop-settle-
+                    # nudge at every 4 cm (Sun 6 Dec: "jerky, it keeps adjusting")
+SETTLE_S = 0.25     # the IK service: positions unchanged this long = stopped (its default 0.4 s)
+FRESH_STATE_S = 0.15     # before a move, wait (up to 2 s) for motor state this fresh: long IK planning holds the
+                         # loop and Station's state goes stale (home failed: "latest motor state is 1420 ms old")
+SHOULDER_FIX_BELOW_M = 0.06   # the shoulder-overshoot correction only near the mat (goal tip lower than this);
+                              # higher up a few mm don't matter and the extra move made every route stutter
 ACCEL = 10
 GRIP_OPEN = 0.95  # 1.0 strains the gripper against its end stop
 GRIP_CLOSED_DEFAULT = 0.2  # until B's close_gentle takes over
@@ -244,6 +252,11 @@ class StationMover:
         from elrobot_ik.station.client import StationClient
 
         settings = Settings(station_url=station_url)
+        try:
+            import dataclasses
+            settings = dataclasses.replace(settings, settle_window_s=SETTLE_S)
+        except (TypeError, ValueError):
+            pass
         if getattr(settings, "stop_mirroring", None) is not False:
             # Unpatched IK API (or STOP_MIRRORING=1): every move would torque off the whole arm first.
             raise SystemExit("Apply arm/patches/elrobot-ik-api-no-mirroring-stop.patch to the IK API "
@@ -385,12 +398,48 @@ class StationMover:
             return f"collides on the way {self_pairs + table_pairs}"
         return None
 
-    async def move(self, angles: dict[int, float], speed: int, accel: int = ACCEL) -> str:
+    async def fresh(self) -> None:
+        """Wait (at most 2 s) until Station's motor state is FRESH_STATE_S fresh again."""
+        end = time.monotonic() + 2.0
+        while time.monotonic() < end:
+            age = self.client.frame_age_ms()
+            if age is not None and age <= FRESH_STATE_S * 1000:
+                return
+            await asyncio.sleep(0.02)
+
+    async def move(self, angles: dict[int, float], speed: int, accel: int = ACCEL, via: bool = False) -> str:
         bus = self._bus()
-        self._goals = {m: self.svc.mapper.angle_to_steps(m - 1, a, bus.motor(m)) for m, a in self._to_servo(angles).items()}
+        self._goals = goals = {m: self.svc.mapper.angle_to_steps(m - 1, a, bus.motor(m))
+                               for m, a in self._to_servo(angles).items()}
+        if not via:
+            async with self.svc._exclusive(self.serial) as ticket:
+                result = await self.svc._execute(bus, goals, speed, accel, ticket)
+            return result.status
+        # on the way: send the goal and return once close (VIA_TOL_STEPS) while still moving; no settle, no nudges
+        from elrobot_ik.station.commands import drive_commands
         async with self.svc._exclusive(self.serial) as ticket:
-            result = await self.svc._execute(bus, self._goals, speed, accel, ticket)
-        return result.status
+            *setup, goal = drive_commands(self.serial, goals, speed, accel)
+            await self.svc._send(setup)
+            await self.svc._send([goal])
+        end = time.monotonic() + 8.0
+        last, still_since = None, time.monotonic()
+        while True:
+            if self.svc._superseded(self.serial, ticket) or self._goals is not goals:
+                return "unknown"
+            age = self.client.frame_age_ms()
+            if age is not None and age <= self.svc.settings.stale_after_ms:
+                b = self.svc.resolve(self.serial)
+                now = {m: b.motor(m).steps for m in goals}
+                if all(abs(now[m] - g) <= VIA_TOL_STEPS for m, g in goals.items()):
+                    return "reached"
+                if last is None or any(abs(now[m] - last[m]) > 2 for m in goals):
+                    still_since = time.monotonic()
+                elif time.monotonic() - still_since >= SETTLE_S:
+                    return "stalled"
+                last = now
+            if time.monotonic() >= end:
+                return "timeout"
+            await asyncio.sleep(0.02)
 
     async def stream(self, angles: dict[int, float], speed: int, accel: int) -> None:
         """Send new goals and return at once (no waiting to arrive): the dance flows from one to the next.
@@ -486,7 +535,7 @@ class FakeMover:
         for m, a in angles.items():
             self.angles[m - 1] = a
 
-    async def move(self, angles: dict[int, float], speed: int, accel: int = ACCEL) -> str:
+    async def move(self, angles: dict[int, float], speed: int, accel: int = ACCEL, via: bool = False) -> str:
         self.log.append(("move", dict(angles), speed))
         if self.verbose:
             print(f"  [fake arm] move {sorted(angles)} at speed {speed}")
@@ -550,6 +599,7 @@ class ArmNode:
     def __init__(self, mover, poses: dict[str, list[float]], publish, clock=time.monotonic, allow_goto: bool = False,
                  base: dict | None = None, drop_spot: dict | None = None, delicate_tools: set[str] | None = None):
         self.mover, self.poses, self.publish, self.clock = mover, poses, publish, clock
+        self.taught = set(poses)    # poses.json names; planned waypoints are added to self.poses later
         self.base = base            # common/arm_base.json (A7): needed by pick_at
         self.drop_spot = drop_spot  # common/drop_spot.json: where place_in_holder puts a tool down
         self.allow_goto = allow_goto  # bench testing only: {"action": "goto", "pose": name}
@@ -898,13 +948,12 @@ class ArmNode:
             if missing:
                 raise StopMove(f"positions not taught yet: {', '.join(missing)}")
             slow_asked = cmd.get("speed") == "slow"
-            for kind, arg in steps:
-                await self._step(kind, arg, slow_asked)
+            await self._steps(steps, slow_asked)
             self.result = "ok"
         except StopMove as e:
             self.result, self.reason = "fail", str(e)
         except Exception as e:  # never leave the node busy forever
-            self.result, self.reason = "fail", f"error: {e!r}"
+            self.result, self.reason = "fail", f"error: {e!r}" + (f" {e.extra}" if getattr(e, "extra", None) else "")
         finally:
             self.busy = False
             print(f"{time.strftime('%H:%M:%S')} {self.action}: {self.result}" + (f" ({self.reason})" if self.reason else ""), flush=True)
@@ -942,9 +991,20 @@ class ArmNode:
         factor = min(self.gate.speed_factor(), SLOW_FACTOR if slow_asked else 1.0, factor_asked)
         return max(1, int(base * factor))
 
-    async def _step(self, kind: str, arg, slow_asked: bool) -> None:
+    async def _steps(self, steps: list[tuple[str, object]], slow_asked: bool) -> None:
+        """Run steps in order. A planned waypoint (not a taught pose) followed by another pose is only passed
+        through (VIA_TOL_STEPS): the arm flows along a route and settles at its end."""
+        for i, (kind, arg) in enumerate(steps):
+            nxt = steps[i + 1][0] if i + 1 < len(steps) else None
+            via = (kind in ("pose", "slow_pose") and nxt in ("pose", "slow_pose")
+                   and isinstance(arg, str) and arg not in self.taught)
+            await self._step(kind, arg, slow_asked, via=via)
+
+    async def _step(self, kind: str, arg, slow_asked: bool, via: bool = False) -> None:
         if not self.gate.allows(self.clock()):
             raise StopMove(f"safety: {self.gate.why_not(self.clock())}")
+        if hasattr(self.mover, "fresh"):
+            await self.mover.fresh()
         factor_asked = {"slow_pose": HOME_DOWN_FACTOR, "approach": APPROACH_FACTOR}.get(kind, 1.0)
         if kind == "dance_flow":
             await self._dance_flow(slow_asked)
@@ -966,8 +1026,7 @@ class ArmNode:
                 await self._step("approach", n, slow_asked)
             return
         if kind == "ascend":
-            for kind_, n in self._up_steps(arg):
-                await self._step(kind_, n, slow_asked)
+            await self._steps(self._up_steps(arg), slow_asked)
             return
         base = {"dance_pose": DANCE_SPEED, "dance_climb": DANCE_CLIMB_SPEED}.get(kind, NORMAL_SPEED)
         accel = DANCE_ACCEL if kind.startswith("dance") else ACCEL
@@ -988,7 +1047,7 @@ class ArmNode:
         # the dance stays high above the table (from upright); the rest pose lies on the table by design (its jaw
         # tips read -0.1 to -0.5 mm there: home failed 4 times on that, Sun 6 Dec 05:57)
         guard = not kind.startswith("dance") and arg not in ("rest", "home")
-        status = await self._drive(goals, slow_asked, factor_asked, base, accel, tip_guard=guard)
+        status = await self._drive(goals, slow_asked, factor_asked, base, accel, tip_guard=guard, via=via)
         if status == "floor":                 # held: the tips were sinking into the table
             await self._tip_above_table(arg, goals, slow_asked)
             status = await self._drive(goals, slow_asked, factor_asked, base, accel)
@@ -996,16 +1055,19 @@ class ArmNode:
                 raise StopMove(f"{kind} {arg}: would push the jaw tips into the table")
         if status not in ("reached", "stalled", "timeout"):  # timeout: still finishing a long move
             raise StopMove(f"{kind} {arg}: {status}")
-        if kind in ("pose", "slow_pose", "approach"):
+        if kind in ("pose", "slow_pose", "approach") and not via and guard:
             short = self.mover.current()[1] - goals[2]          # > 0: the shoulder leans further forward
-            if short > SHOULDER_SETTLE_RAD:
+            whole = self.mover.current()
+            for m, a in goals.items():
+                whole[m - 1] = a
+            if short > SHOULDER_SETTLE_RAD and self.mover.tcp(whole)[2] < SHOULDER_FIX_BELOW_M:
                 fix = dict(goals)
                 fix[2] = goals[2] - min(short, SHOULDER_FIX_MAX_RAD)   # aim back by what it overshot: only up
                 await self._drive(fix, slow_asked, factor_asked, base, accel)
                 left = self.mover.current()[1] - goals[2]
                 print(f"  {arg}: shoulder {math.degrees(short):.1f} deg forward of its goal, corrected to "
                       f"{math.degrees(left):+.1f} deg", flush=True)
-        if kind in ("pose", "slow_pose", "approach") and guard:
+        if kind in ("pose", "slow_pose", "approach") and guard and not via:
             await self._tip_above_table(arg, goals, slow_asked)
 
     async def _tip_above_table(self, arg, goals: dict[int, float], slow_asked: bool) -> None:
@@ -1027,7 +1089,8 @@ class ArmNode:
         raise StopMove(f"{arg}: the jaw tips stay {tip * 1000:.1f} mm below the table")
 
     async def _drive(self, goals: dict[int, float], slow_asked: bool, factor_asked: float = 1.0,
-                     base: int = NORMAL_SPEED, accel: int = ACCEL, stop_when=None, tip_guard: bool = True) -> str:
+                     base: int = NORMAL_SPEED, accel: int = ACCEL, stop_when=None, tip_guard: bool = True,
+                     via: bool = False) -> str:
         """One move, watched every 50 ms: the safety gate closing holds the arm and fails the action.
         stop_when() turning true holds everything where it is and returns "contact" (the piezo)."""
         if not self.gate.allows(self.clock()):
@@ -1042,7 +1105,8 @@ class ArmNode:
             goal_tip = self.mover.tcp(whole)[2]
             if goal_tip < TIP_FLOOR_M - 1e-9 and goal_tip < start_tip - 1e-9:   # lower, and below the table
                 raise StopMove(f"refused: that move puts the jaw tips {goal_tip * 1000:.0f} mm below the table")
-        move = asyncio.ensure_future(self.mover.move(goals, speed, accel))
+        move = asyncio.ensure_future(self.mover.move(goals, speed, accel, via=True) if via
+                                     else self.mover.move(goals, speed, accel))
         while not move.done():
             await asyncio.wait({move}, timeout=WATCH_PERIOD_S)
             if move.done():
@@ -1135,8 +1199,7 @@ class ArmNode:
                 print(f"  one handle: can't look {d * 1000:+.0f} mm along the tool ({e})", flush=True)
                 continue
             await asyncio.sleep(0.15)    # the solve blocked the loop: let the newest safety/state arrive
-            for n in self.lines[name][0]:                       # up and across high, then down to _above
-                await self._step("pose", n, slow_asked)
+            await self._steps([("pose", n) for n in self.lines[name][0]], slow_asked)   # up, across, down to _above
             seen, _ = await self._fresh_aim(self.clock())
             if not seen:
                 print("  one handle: no gripper camera: gripping the middle", flush=True)
@@ -1153,8 +1216,7 @@ class ArmNode:
         print("  one handle: no end with two handles apart: gripping the middle", flush=True)
         self._solve_down(name, (x0, y0), z_low, [yaw], self.mover.current(), rises=(rise,))
         await asyncio.sleep(0.15)
-        for n in self.lines[name][0]:
-            await self._step("pose", n, slow_asked)
+        await self._steps([("pose", n) for n in self.lines[name][0]], slow_asked)
 
     async def _check_held(self) -> None:
         """Up from a pick: is the tool still in the jaws? (Sun 6 Dec 03:00: the cutter fell out on the way up and

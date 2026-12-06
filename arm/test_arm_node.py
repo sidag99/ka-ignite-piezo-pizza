@@ -454,10 +454,32 @@ def test_shoulder_that_stops_short_forward_gets_one_correction_back():
         real_move = mover.move
         sagged = {"n": 0}
 
-        async def sagging_move(angles, speed, accel=10):
+        async def sagging_move(angles, speed, accel=10, via=False):
             r = await real_move(angles, speed, accel)
             if 2 in angles and sagged["n"] == 0:      # the first arm move: the shoulder leans 0.2 rad further
                 sagged["n"] += 1
+                mover.angles[1] += 0.2
+            return r
+        mover.move = sagging_move
+        safety(node, "RUN")
+        node.poses["p"] = [0.3, 0.5, 0.04, 0.3, 0.3, 0.3, 0.3, 0.0]      # fake tcp z = 40 mm: near the mat
+        node.allow_goto = True
+        await run_cmd(node, {"action": "goto", "pose": "p"})
+        assert node.result == "ok", node.reason
+        shoulder_goals = [e[1][2] for e in mover.log if e[0] == "move" and 2 in e[1]]
+        assert shoulder_goals == [pytest.approx(0.5), pytest.approx(0.3)]   # goal, then back by the 0.2 it overshot
+    asyncio.run(go())
+
+
+def test_shoulder_overshoot_high_above_the_mat_is_left_alone():
+    """Higher than SHOULDER_FIX_BELOW_M a few mm don't matter: no extra move (routes stuttered)."""
+    async def go():
+        node, mover, _ = make(move_time_s=0.02)
+        real_move = mover.move
+
+        async def sagging_move(angles, speed, accel=10, via=False):
+            r = await real_move(angles, speed, accel)
+            if 2 in angles:
                 mover.angles[1] += 0.2
             return r
         mover.move = sagging_move
@@ -466,6 +488,25 @@ def test_shoulder_that_stops_short_forward_gets_one_correction_back():
         node.allow_goto = True
         await run_cmd(node, {"action": "goto", "pose": "p"})
         assert node.result == "ok", node.reason
-        shoulder_goals = [e[1][2] for e in mover.log if e[0] == "move" and 2 in e[1]]
-        assert shoulder_goals == [pytest.approx(0.5), pytest.approx(0.3)]   # goal, then back by the 0.2 it overshot
+        assert len([e for e in mover.log if e[0] == "move" and 2 in e[1]]) == 1
+    asyncio.run(go())
+
+
+def test_route_waypoints_are_passed_through_and_the_end_settles():
+    """Planned waypoints followed by another pose go out as via moves; taught poses and the last one settle."""
+    async def go():
+        node, mover, _ = make(move_time_s=0.02)
+        vias = []
+        real_move = mover.move
+
+        async def watch(angles, speed, accel=10, via=False):
+            vias.append(via)
+            return await real_move(angles, speed, accel)
+        mover.move = watch
+        safety(node, "RUN")
+        for i in range(3):
+            node.poses[f"_x{i}"] = [0.1 * i, 0.2, 0.2, 0.0, 0.0, 0.0, 0.0, 0.0]
+        node.busy = True
+        await node._steps([("pose", "_x0"), ("pose", "_x1"), ("pose", "_x2"), ("slow_pose", "rest")], False)
+        assert vias == [True, True, True, False]
     asyncio.run(go())

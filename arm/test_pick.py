@@ -291,7 +291,7 @@ def test_jaws_stopped_on_the_tool_count_as_a_grip_even_on_timeout():
         node, mover = make()
         real = mover.move
 
-        async def move(angles, speed, accel=10):
+        async def move(angles, speed, accel=10, via=False):
             r = await real(angles, speed, accel)
             return "timeout" if r == "stalled" else r
         mover.move = move
@@ -519,7 +519,7 @@ class SaggingMover(FakeMover):
         a = angles if angles is not None else self.angles
         return [a[0], 0.0, a[2] - 0.05 * a[1]]
 
-    async def move(self, angles, speed, accel=None):
+    async def move(self, angles, speed, accel=None, via=False):
         r = await super().move(angles, speed) if accel is None else await super().move(angles, speed, accel)
         if 2 in angles and angles.get(3, 1.0) < 0.009 and not self.sagged:
             self.sagged = True
