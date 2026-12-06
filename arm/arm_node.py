@@ -80,6 +80,8 @@ FRESH_STATE_S = 0.15     # before a move, wait (up to 2 s) for motor state this 
                          # loop and Station's state goes stale (home failed: "latest motor state is 1420 ms old")
 SHOULDER_FIX_BELOW_M = 0.06   # the shoulder-overshoot correction only near the mat (goal tip lower than this);
                               # higher up a few mm don't matter and the extra move made every route stutter
+RELEASE_SPEED = 1500   # the hand-over's jaw opening (go_handover release): snappy, so the hand isn't kept waiting
+RELEASE_ACCEL = 40     # (normal jaw moves keep NORMAL_SPEED / ACCEL); user asked Sun 6 Dec ~11:10
 ACCEL = 8   # (6 until Sun 6 Dec 09:55, user asked) gentler starts and stops (10 until Sun 6 Dec 07:40: the arm swayed and vibrated at each one)
 FLOW = False   # pass waypoints on the move (VIA_TOL_*)? Off since Sun 6 Dec 07:40: a new goal mid-swing shook
                # the arm ("better to stop and stabilize than moving and missing with jerky movements")
@@ -1450,6 +1452,8 @@ class ArmNode:
             return
         base = {"dance_pose": DANCE_SPEED, "dance_climb": DANCE_CLIMB_SPEED}.get(kind, NORMAL_SPEED)
         accel = DANCE_ACCEL if kind.startswith("dance") else ACCEL
+        if kind == "grip" and self.action == "go_handover":     # only the release: go_handover's one jaw step
+            base, accel = RELEASE_SPEED, RELEASE_ACCEL
         if kind in ("pose", "slow_pose", "approach", "dance_pose", "dance_climb"):
             target = list(self.poses[arg])
             target[7] = self.mover.current()[7]  # the jaws keep their opening while the arm moves
