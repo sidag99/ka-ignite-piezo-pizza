@@ -121,6 +121,7 @@ AIM_ALIVE_S = 2.0         # no gripper/aim for this long = jaw_aim not running: 
 LIMITS_FILE = Path(__file__).resolve().parent.parent / "gripper" / "limits.json"
 PLACE_Z_M = 0.03          # release the tool this high above the mat at the drop spot
 HOME_DOWN_FACTOR = 0.9    # the last bit down to home: 90% of normal speed (was 30%, too slow; Sat 5 Dec)
+RELEASE_TOLERANCE_RAD = 0.2  # ~11 deg: a hand taking the tool pushes the wrist off the pose (6.3 deg, Sun 6 Dec)
 HOME_TOLERANCE_RAD = 0.05  # ~3 deg: already at home, skip the trip up to upright
 
 # The dance: keyframes (beat seconds, joint offsets in rad from straight-up-facing-forward, jaws or None).
@@ -525,7 +526,7 @@ class ArmNode:
         if action == "go_handover" and cmd.get("release"):
             # the hand-over's last part: a hand is under the tool, open the jaws. Only where the arm already holds
             # it out (the supervisor lets hands near the arm during go_handover; nothing else moves)
-            if not self._near("handover"):
+            if not self._near("handover", RELEASE_TOLERANCE_RAD):
                 raise StopMove("release: not at the hand-over spot")
             return [("grip", GRIP_OPEN)]
         if action == "go_handover":
