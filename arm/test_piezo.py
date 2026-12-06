@@ -6,7 +6,7 @@ import time
 
 import pytest
 
-from arm_node import DELICATE_SQUEEZE, GRIP_OPEN, GRIP_RELIEVE, SQUEEZE_TEST, ArmNode, FakeMover, load_delicate_tools
+from arm_node import NORMAL_SPEED, DELICATE_SQUEEZE, GRIP_OPEN, GRIP_RELIEVE, SQUEEZE_TEST, ArmNode, FakeMover, load_delicate_tools
 
 BASE = {"x_mm": 300.0, "y_mm": -50.0, "yaw_deg": 90.0}
 POSES = {"rest": [0.1] * 8, "upright": [0.5] * 8, "handover": [0.2] * 8}
@@ -54,7 +54,7 @@ def test_delicate_tool_stops_on_contact():
         await run(node, mover, pick("lip_balm"), contact_after_s=0.25)
         assert node.result == "ok", node.reason
         i = next(i for i, e in enumerate(mover.log) if is_close(e))
-        assert mover.log[i][2] < 300                     # closes slower than normal
+        assert mover.log[i][2] < NORMAL_SPEED                # closes slower than normal
         assert mover.log[i + 1] == ("hold",)              # stopped on the contact
         squeeze = mover.log[i + 2]
         assert squeeze[0] == "move" and set(squeeze[1]) == {8}

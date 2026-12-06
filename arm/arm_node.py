@@ -56,7 +56,7 @@ ARM_ID = "5B61034636"
 ARM_MOTORS = (1, 2, 3, 4, 5, 6, 7)  # 8 is the gripper
 SAFETY_MAX_AGE_S = 0.3
 SLOW_FACTOR = 0.3  # SLOW = at most 30% speed
-NORMAL_SPEED = 650  # servo steps/s (300 until Sun 6 Dec 04:45, 400 until 06:15, 500 until 07:10: too slow)
+NORMAL_SPEED = 975  # servo steps/s (650 until Sun 6 Dec 08:40, user: try 1.5x; 300 until Sun 6 Dec 04:45, 400 until 06:15, 500 until 07:10: too slow)
 VIA_TOL_HIGH_STEPS = 160   # high up (both ends above THIN_LOW_Z_M): the next goal goes out before the servo
                            # brakes (650 steps/s at accel 10-12 needs ~150-210 steps): one flowing move, no dip
 VIA_TOL_STEPS = 60  # a waypoint on the way (not the end of a route) counts as passed this close (~5 deg per
@@ -188,6 +188,7 @@ LIMITS_FILE = Path(__file__).resolve().parent.parent / "gripper" / "limits.json"
 PLACE_Z_M = 0.03          # release the tool this high above the mat at the drop spot
 HOME_DOWN_FACTOR = 0.9    # the last bit down to home: 90% of normal speed (was 30%, too slow; Sat 5 Dec)
 RELEASE_TOLERANCE_RAD = 0.2  # ~11 deg: a hand taking the tool pushes the wrist off the pose (6.3 deg, Sun 6 Dec)
+HOME_NEAR_M = 0.02         # the dance starts "at home" with the jaw tips this close to home's (see _at_home)
 HOME_TOLERANCE_RAD = 0.05  # ~3 deg: already at home, skip the trip up to upright
 
 # The dance: keyframes (beat seconds, joint offsets in rad from straight-up-facing-forward, jaws or None).
@@ -195,9 +196,9 @@ HOME_TOLERANCE_RAD = 0.05  # ~3 deg: already at home, skip the trip up to uprigh
 # motion flows instead of stopping between moves. Motors: 1 base turn, 2 shoulder lean, 4 elbow,
 # 5 forearm turn, 6 wrist bend, 7 wrist turn. All keyframes and the paths between them are checked
 # against joint limits and collisions before the dance starts; one that fails is left out.
-DANCE_SPEED = 700         # servo steps/s: smooth, not snappy (driver max 1500; normal moves: NORMAL_SPEED)
+DANCE_SPEED = 1050        # (700 until Sun 6 Dec 08:40, 1.5x trial) servo steps/s: smooth, not snappy (driver max 1500; normal moves: NORMAL_SPEED)
 DANCE_ACCEL = 25          # gentle starts and stops (driver max 100; normal moves: ACCEL)
-DANCE_CLIMB_SPEED = 800   # the trip up to straight-up before the groove
+DANCE_CLIMB_SPEED = 1200  # (800 until 08:40) the trip up to straight-up before the groove
 DANCE_BASE_TURN = 0.0     # the groove faces forward: upright's own base turn (-1.5) sits near the -1.55 stop
 
 
@@ -848,12 +849,19 @@ class ArmNode:
             if "upright" not in self.poses:
                 return [("pose", "upright")]          # fails at once: not taught
             home = "home" if "home" in self.poses else "rest"
-            if not self._near(home):
+            if not self._at_home(home):
                 raise StopMove("the dance starts only from home")   # A15 rule
             base = list(self.poses["upright"])
             base[0] = DANCE_BASE_TURN                 # straight up, facing forward: turns sweep nothing
             self.poses["_dance_up"] = base
-            steps: list[tuple[str, object]] = [] if self._near("_dance_up") else [("dance_climb", "_dance_up")]
+            steps: list[tuple[str, object]] = []
+            if not self._near("_dance_up"):
+                # straight up where it is first (home is next to the mat; like upright, Sun 6 Dec 08:17), then climb
+                steps, start = self._rise()
+                z0 = self.mover.tcp(start)[2]
+                if self._lowest_on(start, base) < min(z0, TIP_FLOOR_M) - 0.002 or self.mover.segment_problem(start, base):
+                    raise StopMove("dance: no way up from here that keeps the jaws off the mat")
+                steps.append(("dance_climb", "_dance_up"))
             steps += [("dance_flow", None), ("dance_pose", "_dance_up"),       # the groove, then settle
                       ("jaw", self.mover.current()[7])] + self._home_steps()   # jaws back as they were
             return steps
@@ -1155,6 +1163,16 @@ class ArmNode:
             if self.mover.tcp([p + (q - p) * t / 20 for p, q in zip(now, goal)])[2] < min(start, TIP_FLOOR_M) - 0.002:
                 return False
         return self.mover.segment_problem(now, goal) is None
+
+    def _at_home(self, home: str) -> bool:
+        """At home: the joints within HOME_TOLERANCE_RAD of it, or the jaw tips within HOME_NEAR_M of where they
+        are there. Home stops HOME_LIFT_M above the taught pose, 6 deg off it on motors 3 and 4, and the wrist
+        settles a few deg off that: by joints alone every dance after a home failed (Sun 6 Dec 08:39-08:41)."""
+        if self._near(home):
+            return True
+        x, y, z = self.mover.tcp(self.mover.current())
+        hx, hy, hz = self.mover.tcp(self.poses[home])
+        return math.dist((x, y, z), (hx, hy, hz)) <= HOME_NEAR_M
 
     def _near(self, name: str, tol_rad: float = HOME_TOLERANCE_RAD) -> bool:
         if name not in self.poses:
