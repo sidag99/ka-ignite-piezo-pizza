@@ -155,7 +155,11 @@ HOME_LIFT_M = 0.025       # home ends this far above the taught rest (same turn)
                           # bit down pressed the jaws in, motor 4 strained, crept for 8 s a move and overloaded (07:15 Sun)
 VIA_STUCK_S = 0.25        # a waypoint the arm stops closing in on (by 3 steps) this long counts as passed
 FLOOR_Z_M = 0.03          # nothing waits or crosses lower than this over the mat (the straight line onto a tool aside)
-MAX_REACH_M = 0.26        # quick refusal; the IK has the final say (about 0.24 m with the gripper down)
+MAX_REACH_M = 0.35        # quick refusal; the IK has the final say (about 0.24 m with the gripper down, to ~35 cm
+                          # tilted: FAR_TILTS_RAD; 0.26 until Sun 6 Dec 10:20, branch far-picks, user asked)
+FAR_TILTS_RAD = tuple(math.radians(d) for d in (15, 25, 35, 45))   # a pick the gripper can't reach pointing straight
+                          # down: the same tilt (top of the gripper towards the base) all the way down the line, so the
+                          # wrist doesn't swing on the way; the taught far pose (taught_1, 38.7 cm) is tilted ~45 deg
 GRIP_CLOSE_TARGET = 0.0   # close fully: "stalled" on the way = the jaws met the tool
 GRIP_SHUT = 0.174         # a full close with nothing held stops here (new grips, Sat 5 Dec 23:30: 0.174 twice)
 GRIP_EMPTY_BELOW = GRIP_SHUT + 0.02   # jaws closer than this after the close: nothing between them (touch ~0.185)
@@ -450,6 +454,24 @@ class StationMover:
                 last = why
         return None, last
 
+    def solve_tilted(self, xyz: tuple[float, float, float], jaw_yaw: float, tilt: float, seed: list[float]
+                     ) -> tuple[list[float] | None, str | None]:
+        """Like solve_tcp, the gripper tilted by exactly tilt (rad) about the horizontal axis across the reach
+        (sign as solve_high's). For far picks: one tilt for the whole line down."""
+        import numpy as np
+        from elrobot_ik.kinematics.transforms import make_transform, rpy_to_rotation
+        down = np.asarray(rpy_to_rotation(-math.pi / 2, 0.0, jaw_yaw))
+        phi = math.atan2(xyz[1], xyz[0])
+        u = np.array([-math.sin(phi), math.cos(phi), 0.0])
+        K = np.array([[0, -u[2], u[1]], [u[2], 0, -u[0]], [-u[1], u[0], 0]])
+        R = np.eye(3) + math.sin(tilt) * K + (1 - math.cos(tilt)) * K @ K
+        res = self.svc.solver.solve_pose(make_transform(R @ down, xyz), list(seed), accept=self.svc._collision_free)
+        if not res.reachable:
+            return None, f"out of reach ({res.position_error * 1000:.0f} mm off)"
+        angles = [float(v) for v in res.angles]
+        angles[7] = seed[7]
+        return angles, self.segment_problem(list(seed), angles)
+
     def solve_like(self, xyz: tuple[float, float, float], ref: list[float], seed: list[float]
                    ) -> tuple[list[float] | None, str | None]:
         """The tool point at xyz with the gripper turned exactly as in the pose ref (lifting off from rest, where
@@ -657,6 +679,9 @@ class FakeMover:
     def solve_high(self, xyz, jaw_yaw: float, seed: list[float], max_swing: float | None = None):
         return self.solve_tcp(xyz, jaw_yaw, seed)
 
+    def solve_tilted(self, xyz, jaw_yaw: float, tilt: float, seed: list[float]):
+        return None, "out of reach"       # tests: no far picks
+
     def solve_like(self, xyz, ref: list[float], seed: list[float]):
         self.log.append(("solve_like", tuple(round(v, 4) for v in xyz)))
         return self.solve_tcp(xyz, ref[3], seed)
@@ -817,6 +842,7 @@ class ArmNode:
         self.aim: dict | None = None          # newest gripper/aim and when it came
         self.aim_at: float | None = None
         self.line_at: dict[str, tuple[float, float, float, float, float]] = {}   # name: (x, y, z_low, rise, yaw)
+        self.line_tilt: dict[str, float] = {}   # name: the gripper's tilt down that line (0 = straight down)
         self.piezo_contact_at: float | None = None
 
     # ---- messages in ----
@@ -1032,14 +1058,16 @@ class ArmNode:
         Tries each approach height (highest first), jaw direction and crossing height. StopMove if none works."""
         dist = math.hypot(*xy)
         if dist > MAX_REACH_M:
-            raise StopMove(f"{dist * 100:.0f} cm from the arm base: out of reach (about 20 cm)")
+            raise StopMove(f"{dist * 100:.0f} cm from the arm base: out of reach (about {MAX_REACH_M * 100:.0f} cm)")
         problems = []
         # the jaws are symmetric (yaw and yaw + 180 deg grip alike): try first the one nearer the jaws' direction
         # now, so the wrist turns at most ~90 deg on the way down (it took the one nearer 0 until Sun 6 Dec 08:00
         # and swung motor 7 up to 240 deg in one move)
         now_yaw = self._wrist_yaw(start)
         yaws = sorted(yaws, key=lambda y: abs(wrap_pi(y - now_yaw)))
-        for rise in rises:
+        # straight down first (every pick until Sun 6 Dec 10:20 went this way); only if that fails, tilted
+        for tilt in (0.0,) + tuple(s * t for t in FAR_TILTS_RAD for s in (1.0, -1.0)):
+          for rise in rises:
             above_z = z_low + rise
             if above_z < FLOOR_Z_M - 1e-9:      # never wait lower than this over the mat
                 continue
@@ -1048,7 +1076,10 @@ class ArmNode:
                     heights = _line(top, above_z) + _line(above_z, z_low)[1:]
                     poses, seed, why = [], start, None
                     for z in heights:
-                        angles, why = self.mover.solve_tcp((xy[0], xy[1], z), yaw, seed)
+                        if tilt:
+                            angles, why = self.mover.solve_tilted((xy[0], xy[1], z), yaw, tilt, seed)
+                        else:
+                            angles, why = self.mover.solve_tcp((xy[0], xy[1], z), yaw, seed)
                         if angles is not None and why is None and poses:      # the first one may turn the wrist
                             why = swing_problem(seed, angles, MAX_SWING_RAD)
                         if angles is None or why is not None:
@@ -1064,8 +1095,10 @@ class ArmNode:
                         self.lines[name] = (names[:n_high], names[n_high:])
                         self.line_top[name] = top
                         self.line_at[name] = (xy[0], xy[1], z_low, rise, yaw)
+                        self.line_tilt[name] = tilt
                         return
-                    problems.append(f"{z * 1000:.0f} mm up (from {top * 1000:.0f}), jaws {math.degrees(yaw):.0f} deg: {why}")
+                    problems.append(f"{z * 1000:.0f} mm up (from {top * 1000:.0f}), jaws {math.degrees(yaw):.0f} deg"
+                                    + (f", tilt {math.degrees(tilt):.0f} deg" if tilt else "") + f": {why}")
         raise StopMove(f"can't reach ({xy[0] * 1000:.0f}, {xy[1] * 1000:.0f}) mm: " + "; ".join(problems[:6]))
 
     def _down_steps(self, name: str) -> list[tuple[str, object]]:
@@ -1097,7 +1130,10 @@ class ArmNode:
               f"straight down from {self.line_top['_pick'] * 1000:.0f} mm ({len(high + low)} waypoints)", flush=True)
         steps = route + [("grip", GRIP_OPEN)] + [("pose", n) for n in high]
         self.aim_one_arm = False
-        if cmd.get("aim", True):            # hover_at "aim": false = stop where asked (measuring the arm itself)
+        tilt = self.line_tilt.get("_pick", 0.0)
+        if tilt:     # the gripper camera looks askew: aiming by it would move the jaws the wrong way
+            print(f"  far pick: gripper tilted {math.degrees(tilt):.0f} deg, no gripper-camera aim: going down where vision said", flush=True)
+        if cmd.get("aim", True) and not tilt:   # hover_at "aim": false = stop where asked (measuring the arm itself)
             if cmd.get("tool") in TWO_ARMED:
                 self.arm_tool = cmd.get("tool")
                 steps.append(("find_arm", "_pick"))

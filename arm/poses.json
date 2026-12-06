@@ -115,6 +115,70 @@
         -0.23,
         0.233
       ]
+    },
+    "reach_01": {
+      "note": "furthest reach toward the middle of markers 0 and 1 (mat 277, 0) at 20 cm up (Sun 6 Dec 10:00, user asked): tool point ~(328, -22, 199) mm arm frame, gripper turned as in handover_far; solved, not taught. Bench only: {\"action\": \"goto\", \"pose\": \"reach_01\"} with --allow-goto",
+      "joints_rad": [
+        0.381,
+        1.0176,
+        -0.78,
+        -0.7973,
+        1.1245,
+        1.2997,
+        -0.8225,
+        0.1233
+      ],
+      "tool_position_m": [
+        0.328,
+        -0.022,
+        0.199
+      ]
+    },
+    "reach_01_m1": {
+      "note": "reach_01 with motor 1 (base) turned 90 deg clockwise (Sun 6 Dec 10:10, user asked; +90 is past motor 1 limit): tool point ~(-24, -329, 196) mm arm frame, mat ~(-23, 513), off the mat past marker 3 side. Bench only, goto from reach_01",
+      "joints_rad": [
+        -1.1898,
+        1.0176,
+        -0.78,
+        -0.7973,
+        1.1245,
+        1.2997,
+        -0.8225,
+        0.1233
+      ],
+      "tool_position_m": [
+        -0.024,
+        -0.329,
+        0.196
+      ]
+    },
+    "taught_1": {
+      "note": "Taught by hand 2026-12-06 10:08.",
+      "joints_rad": [
+        0.04552236842105284,
+        1.5490943150046599,
+        -1.1137948717948718,
+        -0.5256887457044674,
+        0.004676115485564125,
+        0.7894935103244838,
+        0.018620629190304605,
+        0.11918134328358221
+      ],
+      "steps": [
+        2077,
+        3079,
+        1308,
+        1699,
+        1846,
+        2434,
+        2213,
+        2765
+      ],
+      "tool_position_m": {
+        "x": 0.3869,
+        "y": 0.0125,
+        "z": 0.0205
+      }
     }
   }
 }
