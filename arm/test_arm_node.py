@@ -640,3 +640,16 @@ def test_home_stops_just_above_the_taught_rest():
     up, rest = mover.tcp(node.poses["_home_up"]), mover.tcp(node.poses["rest"])
     assert up[2] - rest[2] == pytest.approx(arm_node.HOME_LIFT_M)
     assert up[:2] == pytest.approx(rest[:2])
+
+
+def test_synced_speeds_keep_shoulder_and_elbow_at_the_old_pace():
+    from arm_node import synced_speeds, HEAVY_SPEED_RATIO
+    # shoulder turns the most: the whole move slows so it runs at the old share, others stay in proportion
+    v = synced_speeds(975, {1: 0.5, 2: 1.0, 3: 0.2, 4: 0.1})
+    assert v[2] == round(975 * HEAVY_SPEED_RATIO) and v[1] == round(975 * HEAVY_SPEED_RATIO * 0.5)
+    # base and wrist only: full speed
+    v = synced_speeds(975, {1: 1.0, 5: 0.4, 2: 0.0})
+    assert v[1] == 975 and v[5] == 390
+    # elbow turns a little: no slowdown needed
+    v = synced_speeds(975, {6: 1.0, 3: 0.5})
+    assert v[6] == 975 and v[3] == 488

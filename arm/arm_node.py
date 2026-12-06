@@ -65,6 +65,10 @@ VIA_TOL_STEPS = 60  # a waypoint on the way (not the end of a route) counts as p
 SETTLE_S = 0.25
 IK_MARGIN_RAD = 0.0   # see StationMover.connect: nearest solution to the seed wins (3 deg was not enough: rest sits 2-3 deg from three limits)
 MIN_SYNC_SPEED = 20       # servo steps/s: the floor for a motor that barely moves (0 would mean full speed)
+HEAVY_MOTORS = (2, 3)     # shoulder and elbow: they shake the whole arm, so they keep the old (pre-1.5x) speed
+HEAVY_SPEED_RATIO = 650 / 975   # user, Sun 6 Dec 08:50: "m2 and m3 can stay at the old speed while others can be faster".
+                                # A synced move slows as a whole until m2/m3 turn no faster than this share of the asked
+                                # speed (slowing only them would make them arrive late and bend the path, 06:22)
 # Every move gives each motor its own speed and acceleration, in proportion to how far it turns, so all arrive
 # together and the arm follows the straight joint path the planner checked. One speed for all (the IK API's way)
 # let the small turns finish first: crossing home from the hand-over (30-40 deg per waypoint) bent the path down
@@ -76,6 +80,11 @@ SHOULDER_FIX_BELOW_M = 0.06   # the shoulder-overshoot correction only near the 
 ACCEL = 6   # gentler starts and stops (10 until Sun 6 Dec 07:40: the arm swayed and vibrated at each one)
 FLOW = False   # pass waypoints on the move (VIA_TOL_*)? Off since Sun 6 Dec 07:40: a new goal mid-swing shook
                # the arm ("better to stop and stabilize than moving and missing with jerky movements")
+FLOW_HIGH = True          # ...but pass planned waypoints high up (KD's note, Sun 6 Dec 09:10): pose to pose only, never
+FLOW_HIGH_Z_M = 0.10      # on the way down, with both ends this high. Lower down it stops and settles as before
+JAW_TORQUE_NORMAL = 500   # motor 8 torque limit (reg 0x30, RAM, 0-1000): 500 as all the motors were set (read 09:10)
+DELICATE_TORQUE = 150     # delicate tools (limits.json stop_on_contact): the jaws close with at most 15% so a soft
+                          # one stops them before it squashes (KD's note: try 10-20%). Per tool: "torque_pct"
 STILL_S = 0.2        # after each move: every arm motor within settle jitter this long = the arm is still
 STILL_MAX_S = 1.2    # ...but wait no longer than this for it
 GRIP_OPEN = 0.95  # 1.0 strains the gripper against its end stop
@@ -139,7 +148,7 @@ TURN_Z_M = 0.08           # a gripper not pointing down (at rest it lies on its 
                           # near the table swung the jaw tips into it (Sun 6 Dec, getting up from home)
 TIP_NUDGE_RAD = math.radians(1.0)   # each ease-back of the shoulder, from where it is; at most TIP_NUDGES of them
 TIP_NUDGES = 6
-HOME_LIFT_M = 0.012       # home ends this far above the taught rest (same turn): rest lies on the mat, and the last
+HOME_LIFT_M = 0.025       # home ends this far above the taught rest (same turn): rest lies on the mat, and the last
                           # bit down pressed the jaws in, motor 4 strained, crept for 8 s a move and overloaded (07:15 Sun)
 VIA_STUCK_S = 0.25        # a waypoint the arm stops closing in on (by 3 steps) this long counts as passed
 FLOOR_Z_M = 0.03          # nothing waits or crosses lower than this over the mat (the straight line onto a tool aside)
@@ -165,7 +174,7 @@ AIM_MM_PER_PX = 0.33      # at the hover height, 17 cm out: moves of +27, -18, +
 AIM_OK_PX = 6             # this close to the middle (~4 mm): go down
 AIM_TRIES = 4
 AIM_MAX_M = 0.04          # more than this from where vision said: not the tool, don't go down
-AIM_SETTLE_S = 0.5        # after arriving, only frames from this much later (camera 5 Hz + lag)
+AIM_SETTLE_S = 0.8        # (0.5 until Sun 6 Dec 09:10, KD's note: aim once the arm is still) after arriving, only frames from this much later (camera 5 Hz + lag)
 AIM_WAIT_S = 2.0
 TWO_ARMED = {"cutter", "tool3"}   # grip one handle, not both (both: the jaws ride on the splayed pair, it slips); forceps are gripped by the head or middle like one piece (the user, Sun 6 Dec: the strip search chased between its arms)
 TOOL_LENGTH_M = {"cutter": 0.129, "forceps": 0.124, "tool3": 0.128}   # vision/mac/refs/overhead/sizes.json
@@ -219,6 +228,16 @@ DANCE_KEYS: list[tuple[float, dict[int, float], float | None]] = (
     + [(1.2, {2: 0.1, 4: 0.3, 6: 0.6, 7: 0.0}, 0.95)]                  # a bow, jaws open (then it settles
 )                                                                      # back to straight up and goes home)
 
+
+
+def synced_speeds(speed: int, shares: dict[int, float]) -> dict[int, int]:
+    """Each motor's speed for a synced move: its share of the move's speed, where the move's speed is the asked one
+    lowered just enough that the shoulder and elbow (HEAVY_MOTORS) turn no faster than HEAVY_SPEED_RATIO of it."""
+    move = float(speed)
+    for m in HEAVY_MOTORS:
+        if shares.get(m, 0) > 0:
+            move = min(move, speed * HEAVY_SPEED_RATIO / shares[m])
+    return {m: max(MIN_SYNC_SPEED, round(move * k)) for m, k in shares.items()}
 
 class SafetyGate:
     """The arm may move only while the latest safety/state is RUN or SLOW and fresh."""
@@ -334,7 +353,7 @@ class StationMover:
             return cmds
         self._shares = {m: d / far for m, d in dist.items()}
         cmds[1] = sync_write(bus_serial, R.ADDR_GOAL_SPEED,
-                             [(m, max(MIN_SYNC_SPEED, round(speed * k)).to_bytes(2, "little")) for m, k in self._shares.items()])
+                             [(m, v.to_bytes(2, "little")) for m, v in synced_speeds(speed, self._shares).items()])
         if accel > 0:                                               # 0 = no ramp at all: leave it alone
             cmds[2] = sync_write(bus_serial, R.ADDR_ACCEL, [(m, bytes([max(1, round(accel * k))])) for m, k in self._shares.items()])
         return cmds
@@ -554,11 +573,15 @@ class StationMover:
     async def stream(self, angles: dict[int, float], speed: int, accel: int) -> None:
         """Send new goals and return at once (no waiting to arrive): the dance flows from one to the next.
         Takes a ticket like every move, so it supersedes the move in flight; hold() still stops it."""
-        from elrobot_ik.station.commands import drive_commands
+        from elrobot_ik.station import registers as R
+        from elrobot_ik.station.commands import drive_commands, sync_write
         async with self.svc._exclusive(self.serial):
             bus = self._bus()
             self._goals = {m: self.svc.mapper.angle_to_steps(m - 1, a, bus.motor(m)) for m, a in self._to_servo(angles).items()}
             *setup, goal = drive_commands(self.serial, self._goals, speed, accel)
+            setup[1] = sync_write(self.serial, R.ADDR_GOAL_SPEED,      # one speed for all, m2/m3 at the old share
+                                  [(m, max(1, round(speed * (HEAVY_SPEED_RATIO if m in HEAVY_MOTORS else 1.0))).to_bytes(2, "little"))
+                                   for m in self._goals])
             await self.svc._send(setup)
             await self.svc._send([goal])
 
@@ -570,8 +593,14 @@ class StationMover:
             shares = getattr(self, "_shares", {})
             await self.client.send_commands([
                 sync_write(self.serial, R.ADDR_GOAL_SPEED,
-                           [(m, max(MIN_SYNC_SPEED, round(speed * shares.get(m, 1.0))).to_bytes(2, "little")) for m in self._goals]),
+                           [(m, v.to_bytes(2, "little")) for m, v in
+                            synced_speeds(speed, {m: shares.get(m, 1.0) for m in self._goals}).items()]),
                 goal_command(self.serial, self._goals)])
+
+    async def set_jaw_torque(self, limit: int) -> None:
+        """Motor 8's torque limit (reg 0x30, RAM, 0-1000): how hard the jaws can ever squeeze."""
+        from elrobot_ik.station.commands import sync_write
+        await self.client.send_commands([sync_write(self.serial, 0x30, [(8, int(limit).to_bytes(2, "little"))])])
 
     async def hold(self) -> None:
         """Freeze every motor, jaws included, where it is now; supersedes the move in flight. Torque stays on."""
@@ -683,6 +712,9 @@ class FakeMover:
     async def set_speed(self, speed: int) -> None:
         self.log.append(("speed", speed))
 
+    async def set_jaw_torque(self, limit: int) -> None:
+        self.log.append(("jaw_torque", limit))
+
     async def hold(self) -> None:
         self.log.append(("hold",))
         if self.verbose:
@@ -706,6 +738,16 @@ def _line(top: float, bottom: float) -> list[float]:
         return [top]
     n = math.ceil((top - bottom) / LINE_STEP_M - 1e-9)
     return [top - (top - bottom) * i / n for i in range(n + 1)]
+
+
+def load_jaw_torques(path: Path = LIMITS_FILE) -> dict[str, int]:
+    """Per tool jaw torque limit (0-1000) from B's limits.json "torque_pct", for the tools that set it."""
+    try:
+        tools = json.loads(path.read_text()).get("tools", {})
+        return {n: int(float(c["torque_pct"]) * 10) for n, c in tools.items()
+                if isinstance(c, dict) and isinstance(c.get("torque_pct"), (int, float))}
+    except Exception:
+        return {}
 
 
 def load_delicate_tools(path: Path = LIMITS_FILE) -> set[str]:
@@ -746,6 +788,9 @@ class ArmNode:
         self.reason: str | None = None  # for the log; not part of arm/status
         self._task: asyncio.Task | None = None
         self.delicate_tools = set(delicate_tools or ())
+        self.jaw_torques = load_jaw_torques()   # per tool, from B's limits.json "torque_pct" (none set yet)
+        self.pick_tool: str | None = None
+        self.jaw_torque: int | None = None      # what motor 8's torque limit was last set to (None: not yet)
         self.use_piezo = use_piezo
         self.delicate = False                 # the pick in progress is a delicate tool
         self.lines: dict[str, tuple[list[str], list[str]]] = {}   # _pick/_place: waypoint names (high part, slow part)
@@ -849,8 +894,9 @@ class ArmNode:
             if "upright" not in self.poses:
                 return [("pose", "upright")]          # fails at once: not taught
             home = "home" if "home" in self.poses else "rest"
-            if not self._at_home(home):
-                raise StopMove("the dance starts only from home")   # A15 rule
+            if not (self._at_home(home) or self._at_home("upright")):   # upright: high and clear of the mat
+                raise StopMove("the dance starts only from home or upright")   # A15 rule (+ upright, Sun 6 Dec 09:00:
+                                                                    # a dance after the Upright button was refused)
             base = list(self.poses["upright"])
             base[0] = DANCE_BASE_TURN                 # straight up, facing forward: turns sweep nothing
             self.poses["_dance_up"] = base
@@ -1030,6 +1076,7 @@ class ArmNode:
         route, start = self._high_route((xa, ya), tag="_xp")
         self._solve_down("_pick", (xa, ya), grip_z, jaw_yaws(yaw, self.base), start)
         self.delicate = bool(cmd.get("delicate")) or cmd.get("tool") in self.delicate_tools
+        self.pick_tool = cmd.get("tool")
         high, low = self.lines["_pick"]
         print(f"  pick_at mat ({x:.0f}, {y:.0f}) mm, yaw {yaw:.0f} deg -> arm ({xa * 1000:.0f}, {ya * 1000:.0f}) mm, "
               f"grip at z {grip_z * 1000:.0f} mm, jaws {math.degrees(self.line_at['_pick'][4]):.0f} deg, "
@@ -1172,7 +1219,10 @@ class ArmNode:
             return True
         x, y, z = self.mover.tcp(self.mover.current())
         hx, hy, hz = self.mover.tcp(self.poses[home])
-        return math.dist((x, y, z), (hx, hy, hz)) <= HOME_NEAR_M
+        if math.dist((x, y, z), (hx, hy, hz)) <= HOME_NEAR_M:
+            return True
+        # home ends HOME_LIFT_M above rest and settles higher still (jaws at z 35 mm after the 08:58 home)
+        return home in ("home", "rest") and math.dist((x, y, z), (hx, hy, hz + HOME_LIFT_M)) <= HOME_NEAR_M
 
     def _near(self, name: str, tol_rad: float = HOME_TOLERANCE_RAD) -> bool:
         if name not in self.poses:
@@ -1183,6 +1233,7 @@ class ArmNode:
     async def _run(self, cmd: dict) -> None:
         try:
             self.delicate = False             # _pick_steps sets it for a delicate pick_at
+            self.moved = False                # a move went out for this command (a fail then holds the arm)
             self.timing = []
             planned_from = time.monotonic()
             # the arm is still while it plans: plan from one reading. The solves block the loop, so the motor
@@ -1207,6 +1258,11 @@ class ArmNode:
         except Exception as e:  # never leave the node busy forever
             self.result, self.reason = "fail", f"error: {e!r}" + (f" {e.extra}" if getattr(e, "extra", None) else "")
         finally:
+            if self.result == "fail" and getattr(self, "moved", False):
+                try:                          # stay where it failed (KD's note: 08:05 a failed home kept sinking)
+                    await self.mover.hold()
+                except Exception:
+                    pass
             self.busy = False
             print(f"{time.strftime('%H:%M:%S')} {self.action}: {self.result}" + (f" ({self.reason})" if self.reason else ""), flush=True)
             if self.timing:      # where the time went, s per step (~ = passed through)
@@ -1255,9 +1311,9 @@ class ArmNode:
         for i in range(len(steps)):
             kind, arg = steps[i]
             nxt = steps[i + 1][0] if i + 1 < len(steps) else None
-            via = (FLOW and isinstance(arg, str) and arg not in self.taught
+            via = ((FLOW or FLOW_HIGH) and isinstance(arg, str) and arg not in self.taught
                    and ((kind in ("pose", "slow_pose") and nxt in ("pose", "slow_pose"))
-                        or (kind == "approach" and nxt == "approach")))
+                        or (FLOW and kind == "approach" and nxt == "approach")))
             t0 = self.clock()
             await self._step(kind, arg, slow_asked, via=via, checked=i in checked)
             self.timing.append(f"{arg if isinstance(arg, str) else kind}{'~' if via else ''} {self.clock() - t0:.1f}")
@@ -1398,7 +1454,10 @@ class ArmNode:
         # tips read -0.1 to -0.5 mm there: home failed 4 times on that, Sun 6 Dec 05:57)
         guard = not kind.startswith("dance") and arg not in ("rest", "home")
         via_tol = VIA_TOL_STEPS
-        if via and min(self.mover.tcp(self.mover.current())[2], self.mover.tcp(target)[2]) > THIN_LOW_Z_M:
+        low = min(self.mover.tcp(self.mover.current())[2], self.mover.tcp(target)[2]) if via else 0.0
+        if via and not FLOW and low <= FLOW_HIGH_Z_M:
+            via = False                       # FLOW_HIGH: only high up; lower down stop and settle at each one
+        elif via and low > THIN_LOW_Z_M:
             via_tol = VIA_TOL_HIGH_STEPS
         # the settle-and-nudge (servos stop short under load) only where it counts: the bottom of the way down
         nudge = kind == "approach"
@@ -1461,6 +1520,7 @@ class ArmNode:
             goal_tip = self.mover.tcp(whole)[2]
             if goal_tip < TIP_FLOOR_M - 1e-9 and goal_tip < start_tip - 1e-9:   # lower, and below the table
                 raise StopMove(f"refused: that move puts the jaw tips {goal_tip * 1000:.0f} mm below the table")
+        self.moved = True
         move = asyncio.ensure_future(self.mover.move(goals, speed, accel, via=True, via_tol=via_tol) if via
                                      else self.mover.move(goals, speed, accel, nudge=nudge))
         while not move.done():
@@ -1490,6 +1550,8 @@ class ArmNode:
     async def _close(self, name: str, slow_asked: bool) -> None:
         """Close the jaws on the tool. They stop short ("stalled") on a tool; closing all the way means they
         missed: open, go back up, come down again and try once more (A13), then fail."""
+        await self._jaw_torque(self.jaw_torques.get(self.pick_tool or "", DELICATE_TORQUE) if self.delicate
+                               else JAW_TORQUE_NORMAL)
         for attempt in (1, 2):
             if self.delicate and self.use_piezo and self.piezo_alive():
                 status = None
@@ -1512,9 +1574,11 @@ class ArmNode:
                     status = await self._drive({8: self.mover.gripper_angle(GRIP_CLOSE_TARGET)}, slow_asked,
                                                DELICATE_CLOSE_FACTOR)
             else:
-                if self.delicate and self.use_piezo:
-                    print("  delicate tool but no gripper/piezo: closing until it stalls", flush=True)
-                status = await self._drive({8: self.mover.gripper_angle(GRIP_CLOSE_TARGET)}, slow_asked)
+                if self.delicate:
+                    # the force is capped (_jaw_torque): close slowly until the jaws stall on it (KD's note, 09:10)
+                    print(f"  delicate: closing slowly with the jaw torque capped at {self.jaw_torque / 10:.0f}%", flush=True)
+                status = await self._drive({8: self.mover.gripper_angle(GRIP_CLOSE_TARGET)}, slow_asked,
+                                           DELICATE_CLOSE_FACTOR if self.delicate else 1.0)
             opening = self.mover.gripper_fraction()
             if status in ("stalled", "timeout") and opening >= GRIP_EMPTY_BELOW:
                 # holding: ease off a little so the servo doesn't strain against the handle. "timeout": the servo
@@ -1533,6 +1597,13 @@ class ArmNode:
             await self._steps([("pose", n) for n in reversed([f"{name}_above"] + low[:-1])], slow_asked)
             await self._aim(name, slow_asked)                    # look again: the close may have nudged it
             await self._steps([("approach", n) for n in self.lines[name][1]], slow_asked)   # straight down again
+
+    async def _jaw_torque(self, limit: int) -> None:
+        """Set motor 8's torque limit before a close: low for delicate tools, normal for the rest. A low one left
+        on after a delicate pick only makes the jaws weaker; the next normal close sets it back."""
+        if limit != self.jaw_torque:
+            await self.mover.set_jaw_torque(limit)
+            self.jaw_torque = limit
 
     async def _contact_holds(self, opening: float, slow_asked: bool) -> bool:
         """After a piezo contact, before lifting: ask the jaws SQUEEZE_TEST tighter. A tool stops them at once;
