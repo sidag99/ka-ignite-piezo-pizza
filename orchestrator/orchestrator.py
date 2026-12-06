@@ -46,7 +46,12 @@ SEEN_MAX_AGE_S = 1.0     # vision/tools older than this: we can't see the tool
 SAFETY_MAX_AGE_S = 0.3   # same as the arm (rule A)
 START_TIMEOUT_S = 3.0    # the arm must take a command within this
 STEP_TIMEOUT_S = 30.0    # and finish it within this
-PICK_TIMEOUT_S = 60.0    # pick_at: up, down slowly, close, and one retry (A13) if the jaws miss
+PICK_TIMEOUT_S = 60.0    # pick_at: up, down slowly, close, and one retry (A13) if the jaws miss. Past it, keep waiting
+                         # while the arm still reports busy with it (arm/status, 10 Hz), up to STEP_MAX_S: a pick
+                         # of the cutter took 78 s (two looks for the handles, the aim, the squeeze test) and was
+                         # called failed at 60 s while the arm went on and gripped it (Sun 6 Dec 03:49)
+STEP_MAX_S = 180.0       # never wait longer than this for one arm step
+ARM_STATUS_MAX_AGE_S = 1.0   # arm/status older than this: the arm node is gone, stop waiting
 DANCE_TIMEOUT_S = 90.0   # the dance is one long arm step (up to upright, ~12 small moves, back to rest)
 REMIND_S = 20.0          # "please take the cutter" every 20 s
 GIVE_UP_S = 60.0         # nobody took it: put it down (drop spot) or go home holding it
@@ -105,6 +110,7 @@ class Orchestrator:
         self.tools: list[dict] = []
         self.tools_at: float | None = None
         self.arm: dict = {}
+        self.arm_at: float | None = None
         self.gripper: dict = {}
         self.hand_since: float | None = None   # handover/hand present without a break since then
         self.hand_at: float | None = None
@@ -126,7 +132,7 @@ class Orchestrator:
         if topic == "vision/tools":
             self.tools, self.tools_at = [t for t in msg.get("tools") or [] if isinstance(t, dict)], now
         elif topic == "arm/status":
-            self.arm = msg
+            self.arm, self.arm_at = msg, now
         elif topic == "gripper/state":
             self.gripper, self.gripper_at = msg, now
         elif topic == "safety/state":
@@ -344,9 +350,14 @@ class Orchestrator:
 
         if not await self.wait_for(started, self.start_timeout):
             raise StepFailed(fail_text)
-        if not await self.wait_for(lambda: self._ended_since(sent) and self.arm.get("action") == action,
-                                   timeout or self.step_timeout):
-            raise StepFailed(fail_text)
+        done = lambda: self._ended_since(sent) and self.arm.get("action") == action
+        if not await self.wait_for(done, timeout or self.step_timeout):
+            # still at it? keep waiting while it says so (the arm fails a move itself if anything is wrong)
+            still = lambda: (self.arm.get("busy") and self.arm.get("action") == action and self.arm_at is not None
+                             and self.clock() - self.arm_at < ARM_STATUS_MAX_AGE_S)
+            left = STEP_MAX_S - (timeout or self.step_timeout)
+            if not still() or not await self.wait_for(lambda: done() or not still(), max(left, 0.0)) or not done():
+                raise StepFailed(fail_text)
         if self.arm.get("result") != "ok":
             raise StepFailed(fail_text)
 

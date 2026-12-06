@@ -525,3 +525,49 @@ def test_hand_passing_by_does_not_let_go():
         assert w.arm_cmds() == ["pick_at", "go_handover"]
         assert "Here you go." not in w.said()
     run(go())
+
+
+class SlowPickWorld(World):
+    """The pick takes longer than PICK_TIMEOUT_S; the arm keeps saying busy at 10 Hz (heartbeat) or goes silent."""
+
+    def __init__(self, pick_s, heartbeat=True, **kw):
+        super().__init__(**kw)
+        self.pick_s, self.heartbeat = pick_s, heartbeat
+
+    async def move(self, action):
+        if action != "pick_at":
+            return await super().move(action)
+        self.status(True, action, None)
+        end = time.monotonic() + self.pick_s
+        while time.monotonic() < end:
+            await asyncio.sleep(0.05)
+            if self.heartbeat:
+                self.status(True, action, None)
+        if self.heartbeat:
+            self.status(False, action, "ok")
+
+
+def test_a_pick_past_its_timeout_still_counts_while_the_arm_says_busy(monkeypatch):
+    import orchestrator
+    monkeypatch.setattr(orchestrator, "PICK_TIMEOUT_S", 0.3)
+    async def go():
+        w = SlowPickWorld(pick_s=0.8)
+        w.safe(); w.see(CUTTER)
+        w.msg("voice/intent", intent="fetch", tool="cutter")
+        await w.settle(1.4)
+        assert w.arm_cmds()[:2] == ["pick_at", "go_handover"]         # not "home" with the tool in the jaws
+        assert not any("couldn't pick" in s for s in w.said())
+    run(go())
+
+
+def test_a_pick_whose_arm_goes_silent_fails(monkeypatch):
+    import orchestrator
+    monkeypatch.setattr(orchestrator, "PICK_TIMEOUT_S", 0.3)
+    monkeypatch.setattr(orchestrator, "ARM_STATUS_MAX_AGE_S", 0.2)
+    async def go():
+        w = SlowPickWorld(pick_s=5.0, heartbeat=False)
+        w.safe(); w.see(CUTTER)
+        w.msg("voice/intent", intent="fetch", tool="cutter")
+        await w.settle(0.8)
+        assert any("couldn't pick" in s for s in w.said())
+    run(go())
