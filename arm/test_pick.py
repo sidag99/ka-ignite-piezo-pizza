@@ -292,3 +292,136 @@ def test_jaws_stopped_on_the_tool_count_as_a_grip_even_on_timeout():
         assert node.result == "ok", node.reason
         assert len([e for e in mover.log if e[0] == "move" and e[1] == {8: 0.0}]) == 1
     asyncio.run(go())
+
+
+# ---- gripper-camera hold check after the lift ----
+async def run_with_hold_camera(node, mover, cmd, near_after_lift):
+    """A fake jaw_aim that sees nothing to aim at, a 70 px wide tool between the jaws while they are low, and
+    near_after_lift px once they are back up (the tool held: ~70; fell back to the mat: much narrower)."""
+    node.on_message("safety/state", json.dumps({"state": "RUN", "ts": time.time()}).encode())
+    node.on_message("arm/cmd", json.dumps(cmd).encode())
+    while node.busy:
+        z = mover.current()[2]
+        near = 70 if z < 0.04 else near_after_lift
+        node.on_message("gripper/aim", json.dumps({"offset_px": None, "near_px": near, "ts": time.time()}).encode())
+        node.on_message("safety/state", json.dumps({"state": "RUN", "ts": time.time()}).encode())
+        await asyncio.sleep(0.01)
+
+
+def test_tool_still_seen_between_the_jaws_after_the_lift_is_ok(monkeypatch):
+    import arm_node
+    monkeypatch.setattr(arm_node, "AIM_SETTLE_S", 0.05)
+    async def go():
+        node, mover = make()
+        await run_with_hold_camera(node, mover, pick(), 66)
+        assert node.result == "ok", node.reason
+    asyncio.run(go())
+
+
+def test_tool_that_fell_out_on_the_way_up_fails_the_pick(monkeypatch):
+    import arm_node
+    monkeypatch.setattr(arm_node, "AIM_SETTLE_S", 0.05)
+    async def go():
+        node, mover = make()
+        await run_with_hold_camera(node, mover, pick(), 30)
+        assert node.result == "fail" and "dropped" in node.reason
+    asyncio.run(go())
+
+
+def test_no_gripper_camera_trusts_the_jaws():
+    async def go():
+        node, mover = make()
+        await run(node, pick())
+        assert node.result == "ok", node.reason
+    asyncio.run(go())
+
+
+# ---- two-armed tools: grip one handle ----
+def cutter(y_handles_from=None, side=1.0, half_gap=lambda d: 0.022):
+    """A fake jaw_aim over a cutter whose middle vision saw at arm (150, 0) mm, lying along arm y. Where the jaws
+    are more than 20 mm along it on `side`, the camera sees two handle strips half_gap(d) m either side; elsewhere one
+    strip (the head). Strip offsets in px across the jaws (arm x)."""
+    import arm_node
+
+    def strips(now):
+        d = side * now[1]
+        xs = [0.150 - half_gap(d), 0.150 + half_gap(d)] if y_handles_from is not None and d > y_handles_from else [0.150]
+        g = [[(x - now[0]) * 1000.0 / arm_node.AIM_MM_PER_PX, 40] for x in xs]
+        return {"offset_px": min(g, key=lambda k: -k[1])[0], "groups": g, "near_px": 0}
+    return strips
+
+
+async def run_over(node, mover, cmd, view):
+    node.on_message("safety/state", json.dumps({"state": "RUN", "ts": time.time()}).encode())
+    node.on_message("arm/cmd", json.dumps(cmd).encode())
+    while node.busy:
+        msg = dict(view(mover.current()), ts=time.time())
+        node.on_message("gripper/aim", json.dumps(msg).encode())
+        node.on_message("safety/state", json.dumps({"state": "RUN", "ts": time.time()}).encode())
+        await asyncio.sleep(0.01)
+
+
+def pick_cutter():
+    return dict(pick(), tool="cutter")
+
+
+def test_cutter_is_gripped_by_one_handle_at_the_end_where_they_lie_apart(monkeypatch):
+    import arm_node
+    monkeypatch.setattr(arm_node, "AIM_SETTLE_S", 0.05)
+    async def go():
+        node, mover = make()
+        await run_over(node, mover, pick_cutter(), cutter(0.02))
+        assert node.result == "ok", node.reason
+        down = node.poses["_pick_down"]
+        assert down[1] == pytest.approx(0.035)                           # along the tool, toward the handles
+        assert abs(down[0] - 0.150) == pytest.approx(0.022, abs=0.004)  # on one handle, not between them
+    asyncio.run(go())
+
+
+def test_cutter_handles_the_other_way_are_found_on_the_second_look(monkeypatch):
+    import arm_node
+    monkeypatch.setattr(arm_node, "AIM_SETTLE_S", 0.05)
+    async def go():
+        node, mover = make()
+        await run_over(node, mover, pick_cutter(), cutter(0.02, side=-1.0))
+        assert node.result == "ok", node.reason
+        down = node.poses["_pick_down"]
+        assert down[1] == pytest.approx(-0.035)
+        assert abs(down[0] - 0.150) == pytest.approx(0.022, abs=0.004)
+    asyncio.run(go())
+
+
+def test_handles_seen_too_close_look_further_out(monkeypatch):
+    import arm_node
+    monkeypatch.setattr(arm_node, "AIM_SETTLE_S", 0.05)
+    async def go():
+        node, mover = make()
+        await run_over(node, mover, pick_cutter(), cutter(0.02, half_gap=lambda d: 0.015 if d < 0.045 else 0.024))
+        assert node.result == "ok", node.reason
+        down = node.poses["_pick_down"]
+        assert down[1] == pytest.approx(0.05)
+        assert abs(down[0] - 0.150) == pytest.approx(0.024, abs=0.004)
+    asyncio.run(go())
+
+
+def test_no_two_handles_seen_grips_the_middle(monkeypatch):
+    import arm_node
+    monkeypatch.setattr(arm_node, "AIM_SETTLE_S", 0.05)
+    async def go():
+        node, mover = make()
+        await run_over(node, mover, pick_cutter(), cutter(None))
+        assert node.result == "ok", node.reason
+        down = node.poses["_pick_down"]
+        assert down[0] == pytest.approx(0.150, abs=0.004) and down[1] == pytest.approx(0.0)
+    asyncio.run(go())
+
+
+def test_screwdriver_never_looks_for_handles(monkeypatch):
+    import arm_node
+    monkeypatch.setattr(arm_node, "AIM_SETTLE_S", 0.05)
+    async def go():
+        node, mover = make()
+        await run_over(node, mover, pick(), cutter(0.02))
+        assert node.result == "ok", node.reason
+        assert node.poses["_pick_down"][1] == pytest.approx(0.0)
+    asyncio.run(go())

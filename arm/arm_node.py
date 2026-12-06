@@ -15,7 +15,8 @@ straight down and the jaws across the tool, all before the arm moves (unreachabl
 Then: straight up where it is if low (no stop at upright), jaws open, across high above the tool (TRANSIT_Z_M),
 down the vertical line to APPROACH_M above it, centre the jaws on the tool with the gripper camera (gripper/aim),
 the rest of the way down slowly, close; the jaws stop short on the tool ("stalled") or close fully
-(missed: open, up, down again, one more try, then fail); ease off a little; straight back up the same line.
+(missed: open, up, down again, one more try, then fail); ease off a little; straight back up the same line; the gripper camera checks the tool is still between the
+jaws as wide as right after the close (it slipped out: fail, gripper/aim near_px).
 Delicate tools (B's piezo pad, gripper/piezo): for a tool marked "stop_on_contact" in gripper/limits.json
 (or a pick_at with "delicate": true) the jaws close slower and stop the moment the pad feels contact, then
 squeeze only DELICATE_SQUEEZE more, instead of closing until the servo stalls. No gripper/piezo messages
@@ -117,6 +118,14 @@ AIM_TRIES = 4
 AIM_MAX_M = 0.04          # more than this from where vision said: not the tool, don't go down
 AIM_SETTLE_S = 0.5        # after arriving, only frames from this much later (camera 5 Hz + lag)
 AIM_WAIT_S = 2.0
+TWO_ARMED = {"cutter", "tool3", "forceps"}   # grip one handle, not both (both: the jaws ride on the splayed pair, it slips)
+ARM_SHIFT_M = (0.035, 0.05)   # look this far from the tool's middle (vision's rectangle centre) along it, either
+                          # way, for the end where the two handles lie apart; further out if they are seen too close
+ARM_GAP_PX = 120          # the handle strips at least this far apart (~40 mm at 0.33 mm/px): the jaws open 39 mm, so
+                          # centred on one handle the pads' outsides stay clear of the other
+HOLD_KEEP_FRAC = 0.6       # after the lift the tool must still look this wide (gripper/aim near_px) as right after the
+                          # close, else it fell: held screwdriver 75 px, the same lying 50 mm below the jaws 31-42 px
+HOLD_MIN_REF_PX = 10      # narrower than this right after the close: the camera can't judge it, skip the check
 AIM_ALIVE_S = 2.0         # no gripper/aim for this long = jaw_aim not running: go down where vision said
 LIMITS_FILE = Path(__file__).resolve().parent.parent / "gripper" / "limits.json"
 PLACE_Z_M = 0.03          # release the tool this high above the mat at the drop spot
@@ -456,6 +465,8 @@ class ArmNode:
         self.lines: dict[str, tuple[list[str], list[str]]] = {}   # _pick/_place: waypoint names (high part, slow part)
         self.line_top: dict[str, float] = {}
         self.piezo_seen_at: float | None = None
+        self.aim_one_arm = False              # aim at the tool strip nearest the jaws' middle (one handle)
+        self.hold_ref: int | None = None      # gripper/aim near_px right after the jaws closed on a tool
         self.aim: dict | None = None          # newest gripper/aim and when it came
         self.aim_at: float | None = None
         self.line_at: dict[str, tuple[float, float, float, float, float]] = {}   # name: (x, y, z_low, rise, yaw)
@@ -655,11 +666,14 @@ class ArmNode:
               f"grip at z {grip_z * 1000:.0f} mm, jaws {math.degrees(self.line_at['_pick'][4]):.0f} deg, "
               f"straight down from {self.line_top['_pick'] * 1000:.0f} mm ({len(high + low)} waypoints)", flush=True)
         steps = route + [("grip", GRIP_OPEN)] + [("pose", n) for n in high]
+        self.aim_one_arm = False
         if cmd.get("aim", True):            # hover_at "aim": false = stop where asked (measuring the arm itself)
+            if cmd.get("tool") in TWO_ARMED:
+                steps.append(("find_arm", "_pick"))
             steps.append(("aim", "_pick"))
         if hover:
             return steps
-        return steps + [("descend", "_pick"), ("close", "_pick"), ("ascend", "_pick")]
+        return steps + [("descend", "_pick"), ("close", "_pick"), ("ascend", "_pick"), ("held", "_pick")]
 
     def _place_steps(self) -> list[tuple[str, object]]:
         """place_in_holder (no holders): put the tool held down at the drop spot, then home."""
@@ -785,6 +799,12 @@ class ArmNode:
         if kind == "aim":
             await self._aim(arg, slow_asked)
             return
+        if kind == "find_arm":
+            await self._find_arm(arg, slow_asked)
+            return
+        if kind == "held":
+            await self._check_held()
+            return
         if kind == "descend":      # the slow part of the line, as (re)solved by the aim
             for n in self.lines[arg][1]:
                 await self._step("approach", n, slow_asked)
@@ -864,12 +884,14 @@ class ArmNode:
                 await self._drive({8: self.mover.gripper_angle(max(opening - DELICATE_SQUEEZE, GRIP_SHUT))},
                                   slow_asked, DELICATE_CLOSE_FACTOR)
                 print(f"  gripped gently on piezo contact (jaws at {opening:.2f})", flush=True)
+                self.hold_ref = await self._fresh_near(self.clock())
                 return
             if status in ("stalled", "timeout") and opening >= GRIP_EMPTY_BELOW:
                 # holding: ease off a little so the servo doesn't strain against the handle. "timeout": the servo
                 # stopped on the handle without reporting a stall (Sun 6 Dec 02:50: jaws at 0.47 on the screwdriver)
                 await self._drive({8: self.mover.gripper_angle(min(opening + GRIP_RELIEVE, GRIP_OPEN))}, slow_asked)
                 print(f"  gripped (jaws at {opening:.2f})", flush=True)
+                self.hold_ref = await self._fresh_near(self.clock())
                 return
             print(f"  close {attempt}: nothing in the jaws ({status}, jaws at {opening:.2f})", flush=True)
             if attempt == 2:
@@ -882,6 +904,76 @@ class ArmNode:
             for n in self.lines[name][1]:                        # and straight down again
                 await self._step("approach", n, slow_asked)
 
+    async def _fresh_near(self, arrived: float) -> int | None:
+        """gripper/aim near_px from a frame at least AIM_SETTLE_S after arriving; None if there's none."""
+        seen, _ = await self._fresh_aim(arrived)
+        near = self.aim.get("near_px") if seen and self.aim else None
+        return int(near) if isinstance(near, (int, float)) else None
+
+    def _groups(self) -> list[tuple[float, float]]:
+        out = []
+        for g in (self.aim or {}).get("groups") or []:
+            try:
+                out.append((float(g[0]), float(g[1])))
+            except (TypeError, ValueError, IndexError):
+                pass
+        return sorted(out)
+
+    async def _find_arm(self, name: str, slow_asked: bool) -> None:
+        """Pliers, cutters: vision gives the middle of the tool and its axis, not which end the handles are. Look
+        ARM_SHIFT_M along the tool each way from above; where the gripper camera sees two strips well apart
+        (the handles), stay there and let the aim centre the jaws on the one nearest the middle: one handle in
+        the jaws. Neither end: back over the middle and grip there as for any tool."""
+        x0, y0, z_low, rise, yaw = self.line_at[name]
+        ax, ay = -math.sin(yaw), math.cos(yaw)              # along the tool (the jaws close across it)
+        looks = [(sign, ARM_SHIFT_M[0]) for sign in (1.0, -1.0)]
+        while looks:
+            sign, shift = looks.pop(0)
+            d = sign * shift
+            try:
+                self._solve_down(name, (x0 + d * ax, y0 + d * ay), z_low, [yaw], self.mover.current(), rises=(rise,))
+            except StopMove as e:
+                print(f"  one handle: can't look {d * 1000:+.0f} mm along the tool ({e})", flush=True)
+                continue
+            await asyncio.sleep(0.15)    # the solve blocked the loop: let the newest safety/state arrive
+            for n in self.lines[name][0]:                       # up and across high, then down to _above
+                await self._step("pose", n, slow_asked)
+            seen, _ = await self._fresh_aim(self.clock())
+            if not seen:
+                print("  one handle: no gripper camera: gripping the middle", flush=True)
+                break
+            groups = [g for g in self._groups() if g[1] >= 6]
+            gap = max((b[0] - a[0] for a, b in zip(groups, groups[1:])), default=0.0)
+            print(f"  one handle: {d * 1000:+.0f} mm along the tool the camera sees strips "
+                  f"{[round(g[0]) for g in groups]} px", flush=True)
+            if gap >= ARM_GAP_PX:
+                self.aim_one_arm = True
+                return
+            if len(groups) >= 2:          # the handle end, but they're still close: further out, this end only
+                looks = [(sign, s) for s in ARM_SHIFT_M if s > shift][:1]
+        print("  one handle: no end with two handles apart: gripping the middle", flush=True)
+        self._solve_down(name, (x0, y0), z_low, [yaw], self.mover.current(), rises=(rise,))
+        await asyncio.sleep(0.15)
+        for n in self.lines[name][0]:
+            await self._step("pose", n, slow_asked)
+
+    async def _check_held(self) -> None:
+        """Up from a pick: does the gripper camera still see the tool between the jaws as wide as right after the
+        close? A tool that slipped out lies on the mat far below and looks much narrower (Sun 6 Dec 03:00: the
+        cutter fell out on the way up and the pick still said ok). No camera or no reference: trust the jaws."""
+        ref, self.hold_ref = self.hold_ref, None
+        if ref is None or ref < HOLD_MIN_REF_PX:
+            print(f"  hold check skipped (gripper camera after the close: {ref})", flush=True)
+            return
+        now = await self._fresh_near(self.clock())
+        if now is None:
+            print("  hold check skipped (no fresh gripper camera frame)", flush=True)
+            return
+        if now < HOLD_KEEP_FRAC * ref:
+            raise StopMove(f"dropped: the gripper camera sees the tool {now} px wide after the lift, "
+                           f"{ref} px right after the close")
+        print(f"  holding: the tool is {now} px wide between the jaws ({ref} px after the close)", flush=True)
+
     async def _fresh_aim(self, arrived: float) -> tuple[bool, float | None]:
         """(seen, offset_px) from a gripper/aim that came at least AIM_SETTLE_S after arriving; (False, None) if
         jaw_aim isn't running or nothing fresh comes within AIM_WAIT_S."""
@@ -891,6 +983,9 @@ class ArmNode:
         while self.clock() < deadline:
             if self.aim_at is not None and self.aim_at >= arrived + AIM_SETTLE_S:
                 off = self.aim.get("offset_px")
+                groups = self._groups()
+                if self.aim_one_arm and groups:     # stay on the handle chosen, not the bigger strip
+                    off = min((g[0] for g in groups), key=abs)
                 return True, (float(off) if isinstance(off, (int, float)) else None)
             await asyncio.sleep(WATCH_PERIOD_S)
         return False, None
