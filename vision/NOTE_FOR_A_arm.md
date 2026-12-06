@@ -96,6 +96,15 @@ The old numbers aren't needed. Compare the ruler with what the arm itself says n
 - A stall only comes when the servo pushes as hard as it can, so a soft object is crushed first.
 - The gentle settings in `gripper/limits.json` (`limit_pct: 8`, `close_step: 0.008`, `hold_squeeze: 0.005`) belong to B's `gripper.py` (`close_gentle`). The arm node drives motor 8 itself and doesn't use them.
 
+**The clay ball never got the 8% (checked Sun 08:50):**
+- `clay_ball` has `limit_pct: 8` and `stop_on_contact: true` in `limits.json` (added 06:08, 1cbc596).
+- The arm node reads only `stop_on_contact` from that file (`load_delicate_tools`), to build its delicate list. It never reads `limit_pct`, `close_step` or `hold_squeeze`.
+- B's `gripper.py`, the only code that applies the 8%, wasn't running: no `gripper/state` or `gripper/cmd` on the bus at 07:45 or 08:50.
+- So since 06:40 (`USE_PIEZO = False`) a clay ball pick closes like a screwdriver: jaw target fully shut, at the servo's full built-in torque (the arm README says max 50%), until it stalls. On something soft the stall only comes once it's squashed.
+- From 06:08 to 06:40 a delicate pick stopped on piezo contact if the piezo Pico was up. No servo load limit then either.
+- No jaw torque cutoff is set anywhere in the repo. Motor 8's real max torque, protection current and overload settings live in the servo (see Station's page). Nobody has recorded them.
+- The recorder (07:58–08:42) saw no clay ball pick, so there's no trace of one.
+
 **Servo-only gentle close, for delicate tools:**
 1. **Cap the force.**
    - Before closing, set motor 8's torque limit to about 10-20%: register 48 "Torque Limit" on the STS3215, RAM, 0-1000 = 0-100%. Check it against `elrobot_ik.station.registers`, and that Station allows the write.
