@@ -45,16 +45,17 @@ TOOL_NAMES = {"screwdriver": "screwdriver", "cutter": "cutter", "tool3": "pliers
               "clay_ball": "clay ball"}   # id -> spoken name
 SEEN_MAX_AGE_S = 1.0     # vision/tools older than this: we can't see the tool
 SAFETY_MAX_AGE_S = 0.3   # same as the arm (rule A)
-START_TIMEOUT_S = 3.0    # the arm must take a command within this
-STEP_TIMEOUT_S = 120.0    # and finish it within this
-PICK_TIMEOUT_S = 120.0   # pick_at: up, down slowly, close, and one retry (A13) if the jaws miss. Past it, keep waiting
+START_TIMEOUT_S = 10.0   # the arm must take a command within this (3 until Sun 6 Dec 09:00: the arm plans the dance
+                         # for 3.2 s before its status goes out, so every dance was called failed while it danced)
+STEP_TIMEOUT_S = 180.0   # and finish it within this (120 until Sun 6 Dec 09:00)
+PICK_TIMEOUT_S = 180.0   # (120 until Sun 6 Dec 09:00) pick_at: up, down slowly, close, and one retry (A13) if the jaws miss. Past it, keep waiting
                          # while the arm still reports busy with it (arm/status, 10 Hz), up to STEP_MAX_S: a pick
                          # of the cutter took 78 s (two looks for the handles, the aim, the squeeze test) and was
                          # called failed at 60 s while the arm went on and gripped it (Sun 6 Dec 03:49)
 STEP_MAX_S = 300.0       # never wait longer than this for one arm step
-ARM_STATUS_MAX_AGE_S = 3.0   # arm/status older than this: the arm node is gone, stop waiting (its IK solves can
+ARM_STATUS_MAX_AGE_S = 8.0   # (3 until Sun 6 Dec 09:00) arm/status older than this: the arm node is gone, stop waiting (its IK solves can
                              # hold the 10 Hz status up for a second)
-DANCE_TIMEOUT_S = 90.0   # the dance is one long arm step (up to upright, ~12 small moves, back to rest)
+DANCE_TIMEOUT_S = 150.0  # (90 until Sun 6 Dec 09:00; it takes ~75 s now) the dance is one long arm step (up to upright, ~12 small moves, back to rest)
 REMIND_S = 20.0          # "please take the cutter" every 20 s
 GIVE_UP_S = 60.0         # nobody took it: put it down (drop spot) or go home holding it
 GRIPPER_MAX_AGE_S = 1.0  # gripper/state older than this: the gripper isn't there
