@@ -104,12 +104,13 @@
   #camBtn { font: inherit; font-size: 2.2vh; color: var(--text); background: var(--line); border: 1px solid #3a4350;
     border-radius: .8vh; padding: .4vh 1vw; margin-right: 1.2vw; cursor: pointer; }
   html.cams #camBtn { background: var(--text); color: var(--bg); }
-  #camViews { display: none; grid-template-columns: 1.5fr 1fr; gap: 1.2vw; min-height: 0; }
+  #camViews { display: none; grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; gap: 1.2vw; min-height: 0; }
   html.cams #camViews { display: grid; }
   html.cams #views { display: none; }
   .camPanel { display: flex; flex-direction: column; min-height: 0; }
   .camPanel canvas { flex: 1; min-height: 0; width: 100%; object-fit: contain; background: #0d0f12; border-radius: .8vh; }
   .camPanel canvas.stale { opacity: .35; }
+  #camTherm { image-rendering: pixelated; }
   .camSub { font-size: 2vh; color: var(--muted); margin-top: .5vh; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #voiceStatus { font-size: 2vh; color: var(--muted); min-height: 2.6vh; }
   #voiceStatus.warn { color: var(--slow); }
@@ -181,6 +182,16 @@
         <canvas id="camGrip"></canvas>
         <div class="camSub" id="camGripSub">&nbsp;</div>
       </section>
+      <section class="panel camPanel">
+        <div class="label">Table camera (desk webcam)</div>
+        <canvas id="camSide"></canvas>
+        <div class="camSub" id="camSideSub">&nbsp;</div>
+      </section>
+      <section class="panel camPanel">
+        <div class="label">Thermal camera</div>
+        <canvas id="camTherm" width="32" height="24"></canvas>
+        <div class="camSub" id="camThermSub">&nbsp;</div>
+      </section>
     </div>
   </div>
 
@@ -211,10 +222,11 @@ const TOPICS = ["safety/state", "safety/estop", "vision/hand", "vision/tools",
                 "voice/intent", "arm/status", "arm/cmd", "arm/joints", "gripper/state", "ui/say",
                 "gripper/seen", "gripper/piezo"];
 // Camera frames are big (30 a second from the overhead camera): only while "Cameras" is on, on their own connection.
-const CAM_TOPICS = ["cam/overhead", "cam/gripper", "vision/detections"];
+const CAM_TOPICS = ["cam/overhead", "cam/gripper", "cam/side", "cam/thermal", "vision/detections"];
 const STALE_MS = { "safety/state": 1000, "vision/hand": 1000, "vision/tools": 2000,
                    "arm/status": 2000, "arm/joints": 1000, "gripper/state": 1000,
                    "gripper/seen": 1500, "gripper/piezo": 1000, "cam/overhead": 1500, "cam/gripper": 1500,
+                   "cam/side": 1500, "cam/thermal": 2000,
                    "vision/detections": 1000 };
 const TOOL_NAMES = { screwdriver: "screwdriver", cutter: "cutter", tool3: "pliers",
                      pencil: "pencil", lip_balm: "lip balm", forceps: "forceps", clay_ball: "clay ball" };
@@ -275,7 +287,7 @@ let lastIntentAt = 0;
 function onMessage(topic, text) {
   let msg; try { msg = JSON.parse(text); } catch { return; }
   last[topic] = { msg, at: performance.now() };
-  if (topic === "cam/overhead" || topic === "cam/gripper") return;   // drawn by drawCams, a few times a second
+  if (topic.startsWith("cam/")) return;   // drawn by drawCams, a few times a second
   if (topic === "voice/intent") lastIntentAt = performance.now();
   if (topic === "ui/say" && voiceOn && msg.text) sayQueue(msg.text);
   if (topic === "vision/tools") drawMat();
@@ -614,7 +626,7 @@ function stopAlways() {
   status("Always listening off.");
 }
 
-// ---- Cameras: overhead with the detector's boxes, and the gripper camera ----
+// ---- Cameras: overhead with the detector's boxes, the gripper camera, the table webcam and the thermal camera ----
 let camConn = null, camsOn = false;
 const camImg = {}, camShown = {};
 function setCams(on) {
@@ -643,11 +655,35 @@ function drawFrame(topic, canvasId, boxes) {
   };
   img.src = "data:image/jpeg;base64," + f.jpg;
 }
+// Thermal: 32 x 24 temperatures (C) -> a false-colour picture, cold blue to hot white, scaled to this frame's range.
+function heat(t) {   // 0..1 -> [r, g, b]
+  const stops = [[0, 0, 0, 40], [.25, 40, 0, 160], [.5, 200, 0, 120], [.75, 255, 140, 0], [1, 255, 255, 220]];
+  for (let i = 1; i < stops.length; i++) if (t <= stops[i][0]) {
+    const [a, b] = [stops[i - 1], stops[i]], k = (t - a[0]) / (b[0] - a[0]);
+    return [1, 2, 3].map(j => Math.round(a[j] + (b[j] - a[j]) * k));
+  }
+  return stops[stops.length - 1].slice(1);
+}
+function drawThermal() {
+  const f = fresh("cam/thermal"), cv = $("camTherm");
+  cv.classList.toggle("stale", !f);
+  if (!f || !Array.isArray(f.c) || f.c.length !== 768) { $("camThermSub").textContent = "no thermal frames (Pi cam_server?)"; return; }
+  if (camShown["cam/thermal"] === f) return;
+  camShown["cam/thermal"] = f;
+  const lo = Math.min(...f.c), hi = Math.max(...f.c), span = Math.max(hi - lo, 1);
+  const c = cv.getContext("2d"), im = c.createImageData(32, 24);
+  f.c.forEach((v, i) => { const [r, g, b] = heat((v - lo) / span); im.data.set([r, g, b, 255], i * 4); });
+  c.putImageData(im, 0, 0);
+  $("camThermSub").textContent = `${lo.toFixed(1)} °C to ${hi.toFixed(1)} °C`;
+}
 function drawCams() {
   if (!camsOn) return;
   const det = fresh("vision/detections"), boxes = det?.boxes || [];
   drawFrame("cam/overhead", "camOver", boxes);
   drawFrame("cam/gripper", "camGrip", []);
+  drawFrame("cam/side", "camSide", []);
+  drawThermal();
+  $("camSideSub").textContent = fresh("cam/side") ? "table webcam (what the hand detector sees)" : "no table webcam frames (Pi cam_server?)";
   $("camOverSub").textContent = !fresh("cam/overhead") ? "no overhead frames (Pi cam_server?)"
     : !det ? "no detector boxes (vision/mac/detector_node.py?)"
     : boxes.length ? boxes.map(b => `${TOOL_NAMES[b.id] || b.id} ${Math.round(b.conf * 100)}%`).join(" · ") : "no tools found";
