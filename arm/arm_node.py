@@ -831,7 +831,7 @@ class ArmNode:
         if action == "home":
             return self._home_steps()
         if action == "upright":
-            return [("pose", "upright")]              # straight up and stays there (until home or another action)
+            return self._upright_steps()              # straight up and stays there (until home or another action)
         if action == "jaw_open":
             return [("grip", GRIP_OPEN)]
         if action == "jaw_close":
@@ -926,6 +926,20 @@ class ArmNode:
             self.poses.update(zip(names, poses))
             return [("pose", nm) for nm in names], (list(poses[-1]) if poses else now)
         raise StopMove("can't cross over the mat high enough: " + "; ".join(problems))
+
+    def _upright_steps(self) -> list[tuple[str, object]]:
+        """To straight up: from low (below SAFE_Z_M) straight up where it is first (_rise), then one move, if
+        from there it doesn't go lower. Sun 6 Dec 08:17: the one move from home pushed the jaws 14 mm down into
+        the mat, though on the model's straight joint path they never go lower than at home; the real motors
+        stray from that path a little, and near the mat a little is enough."""
+        if "upright" not in self.poses or self._near("upright"):
+            return [("pose", "upright")]              # (not taught: fails at once, as before)
+        steps, start = self._rise()                   # nothing when already high
+        goal = self.poses["upright"]
+        z0 = self.mover.tcp(start)[2]
+        if self._lowest_on(start, goal) < min(z0, TIP_FLOOR_M) - 0.002 or self.mover.segment_problem(start, goal):
+            raise StopMove("upright: no way up from here that keeps the jaws off the mat")
+        return steps + [("pose", "upright")]
 
     def _rise(self) -> tuple[list[tuple[str, object]], list[float]]:
         """If the tool point is lower than SAFE_Z_M: straight up where it is (waypoints <= LINE_STEP_M apart,
