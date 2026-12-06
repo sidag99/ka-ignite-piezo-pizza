@@ -296,6 +296,9 @@ class StationMover:
     def gripper_fraction(self) -> float:
         return self.svc._gripper_fraction(self.current()[7])
 
+    def fraction_of(self, angle: float) -> float:
+        return self.svc._gripper_fraction(angle)
+
     def joint_range(self, motor: int) -> tuple[float, float]:
         lim = self.svc.mapper.limits[motor - 1]
         return lim.lower, lim.upper
@@ -512,6 +515,9 @@ class FakeMover:
     def gripper_fraction(self) -> float:
         return self.angles[7] / 2.2
 
+    def fraction_of(self, angle: float) -> float:
+        return angle / 2.2
+
     def joint_range(self, motor: int) -> tuple[float, float]:
         return -2.0, 2.0
 
@@ -600,6 +606,11 @@ class ArmNode:
                  base: dict | None = None, drop_spot: dict | None = None, delicate_tools: set[str] | None = None):
         self.mover, self.poses, self.publish, self.clock = mover, poses, publish, clock
         self.taught = set(poses)    # poses.json names; planned waypoints are added to self.poses later
+        # rest/upright were recorded with the jaws at 0.012, well past where they meet (~0.18): every home
+        # squeezed them together until the servo's overload protection cut its torque (Sun 6 Dec 06:17)
+        for k, a in list(poses.items()):
+            if len(a) > 7 and hasattr(mover, "fraction_of") and mover.fraction_of(a[7]) < GRIP_CLOSED_DEFAULT:
+                poses[k] = [*a[:7], mover.gripper_angle(GRIP_CLOSED_DEFAULT), *a[8:]]
         self.base = base            # common/arm_base.json (A7): needed by pick_at
         self.drop_spot = drop_spot  # common/drop_spot.json: where place_in_holder puts a tool down
         self.allow_goto = allow_goto  # bench testing only: {"action": "goto", "pose": name}
@@ -1158,6 +1169,8 @@ class ArmNode:
                 return
             print(f"  close {attempt}: nothing in the jaws ({status}, jaws at {opening:.2f})", flush=True)
             if attempt == 2:
+                # the close was aimed at fully shut: leave it there and the jaws strain against each other
+                await self._step("grip", GRIP_CLOSED_DEFAULT, slow_asked)
                 raise StopMove("nothing in the jaws after 2 tries")
             await self._step("grip", GRIP_OPEN, slow_asked)
             low = self.lines[name][1]
