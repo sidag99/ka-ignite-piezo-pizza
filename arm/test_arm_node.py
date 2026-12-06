@@ -534,13 +534,24 @@ def test_thin_keeps_corners_and_drops_waypoints_on_a_straight_line():
     # a straight line up (5 waypoints) then across (3): one move up, one across; the corner stays
     node, mover, _ = make()
     mover.thin_routes = True
-    up = [[0.15, 0.0, 0.02 + 0.02 * i] + [0.0] * 5 for i in range(1, 6)]          # to 120 mm
-    across = [[0.15, 0.04 * i, 0.12] + [0.0] * 5 for i in range(1, 4)]
+    up = [[0.15, 0.0, 0.08 + 0.02 * i] + [0.0] * 5 for i in range(1, 6)]          # 80 -> 180 mm
+    across = [[0.15, 0.04 * i, 0.18] + [0.0] * 5 for i in range(1, 4)]
     for i, a in enumerate(up + across):
         node.poses[f"_w{i}"] = a
     steps = [("pose", f"_w{i}") for i in range(8)]
-    out = node._thin([0.15, 0.0, 0.02] + [0.0] * 5, steps)
+    out = node._thin([0.15, 0.0, 0.08] + [0.0] * 5, steps)
     assert out == [("pose", "_w4"), ("pose", "_w7")]
+
+
+def test_thin_keeps_every_waypoint_near_the_table():
+    # it follows the tool point, not the jaw tips: below THIN_LOW_Z_M nothing is dropped (07:05 Sun, tips in the mat)
+    node, mover, _ = make()
+    mover.thin_routes = True
+    up = [[0.15, 0.0, 0.01 + 0.01 * i] + [0.0] * 5 for i in range(1, 6)]          # 10 -> 60 mm
+    for i, a in enumerate(up):
+        node.poses[f"_l{i}"] = a
+    out = node._thin([0.15, 0.0, 0.01] + [0.0] * 5, [("pose", f"_l{i}") for i in range(5)])
+    assert out == [("pose", f"_l{i}") for i in range(5)]
 
 
 def test_thin_keeps_waypoints_where_one_move_would_bend_off_the_route():

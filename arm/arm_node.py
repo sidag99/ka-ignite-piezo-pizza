@@ -1219,7 +1219,11 @@ class ArmNode:
 
     def _follows(self, a: list[float], run, pts, p: int, q: int) -> bool:
         route = [self.mover.tcp(a)] + pts[p:q + 1]
-        tol = THIN_TOL_LOW_M if min(r[2] for r in route) < THIN_LOW_Z_M else THIN_TOL_M
+        if min(r[2] for r in route) < THIN_LOW_Z_M:
+            # near the table: keep every waypoint. This follows the tool point, not the jaw tips: rising from
+            # rest (on its side) without them, the tips dipped into the mat (07:05, 07:08 Sun: "_xp1 below the table")
+            return q == p
+        tol = THIN_TOL_M
         b = self.poses[run[q][1]]
         for t in range(1, 20):
             x = self.mover.tcp([u + (v - u) * t / 20 for u, v in zip(a, b)])
