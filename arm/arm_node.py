@@ -85,6 +85,12 @@ FLOW = False   # pass waypoints on the move (VIA_TOL_*)? Off since Sun 6 Dec 07:
                # the arm ("better to stop and stabilize than moving and missing with jerky movements")
 FLOW_HIGH = True          # ...but pass planned waypoints high up (KD's note, Sun 6 Dec 09:10): pose to pose only, never
 FLOW_HIGH_Z_M = 0.10      # on the way down, with both ends this high. Lower down it stops and settles as before
+M2_TORQUE_NORMAL = 500    # motor 2 (shoulder) torque limit (reg 0x30, RAM, 0-1000), as all the motors were set
+M2_TORQUE_BY_REACH = ((0.28, 850), (0.20, 750))   # (tip at least this far from the base axis, m: limit): stretched out
+                          # m2 carries the whole arm and overloaded at max reach (user, Sun 6 Dec 10:40). Raised for a
+                          # pick_at this far out and while the tip stays out there; back to normal once in close.
+                          # A far pick that fails goes to PICK_FAILS_FILE with its distance: raise a band if they do
+PICK_FAILS_FILE = Path(__file__).resolve().parent / "pick_fails.jsonl"
 JAW_TORQUE_NORMAL = 500   # motor 8 torque limit (reg 0x30, RAM, 0-1000): 500 as all the motors were set (read 09:10)
 DELICATE_TORQUE = 150     # delicate tools (limits.json stop_on_contact): the jaws close with at most 15% so a soft
                           # one stops them before it squashes (KD's note: try 10-20%). Per tool: "torque_pct"
@@ -296,6 +302,14 @@ JOINT_OFFSET_RAD = {2: math.radians(6.25)}
 # within 1 deg at other spots): one corrective goal, only back (up), never further down.
 SHOULDER_SETTLE_RAD = math.radians(1.5)
 SHOULDER_FIX_MAX_RAD = math.radians(12)
+
+
+def m2_torque_for(dist_m: float) -> int:
+    """Motor 2's torque limit for the tool point this far (m) from the base axis (M2_TORQUE_BY_REACH)."""
+    for at_least, limit in M2_TORQUE_BY_REACH:
+        if dist_m >= at_least:
+            return limit
+    return M2_TORQUE_NORMAL
 
 
 def swing_problem(a: list[float], b: list[float], limit: float | None) -> str | None:
@@ -633,6 +647,11 @@ class StationMover:
                              else plain_speeds(speed, self._goals)).items()]),
                 goal_command(self.serial, self._goals)])
 
+    async def set_torque(self, motor: int, limit: int) -> None:
+        """One motor's torque limit (reg 0x30, RAM, 0-1000; back to the EEPROM value on power-up)."""
+        from elrobot_ik.station.commands import sync_write
+        await self.client.send_commands([sync_write(self.serial, 0x30, [(motor, int(limit).to_bytes(2, "little"))])])
+
     async def set_jaw_torque(self, limit: int) -> None:
         """Motor 8's torque limit (reg 0x30, RAM, 0-1000): how hard the jaws can ever squeeze."""
         from elrobot_ik.station.commands import sync_write
@@ -751,6 +770,9 @@ class FakeMover:
     async def set_speed(self, speed: int) -> None:
         self.log.append(("speed", speed))
 
+    async def set_torque(self, motor: int, limit: int) -> None:
+        self.log.append(("torque", motor, limit))
+
     async def set_jaw_torque(self, limit: int) -> None:
         self.log.append(("jaw_torque", limit))
 
@@ -829,6 +851,8 @@ class ArmNode:
         self.delicate_tools = set(delicate_tools or ())
         self.jaw_torques = load_jaw_torques()   # per tool, from B's limits.json "torque_pct" (none set yet)
         self.pick_tool: str | None = None
+        self.pick_dist: float | None = None     # pick_at: the spot's distance from the base axis (m)
+        self.m2_torque: int | None = None       # what motor 2's torque limit was last set to (None: not yet)
         self.jaw_torque: int | None = None      # what motor 8's torque limit was last set to (None: not yet)
         self.use_piezo = use_piezo
         self.delicate = False                 # the pick in progress is a delicate tool
@@ -1119,6 +1143,8 @@ class ArmNode:
         except (KeyError, TypeError, ValueError):
             raise StopMove("pick_at needs x_mm, y_mm, z_mm and yaw_deg")
         xa, ya, za = mat_to_arm(x, y, z, self.base)
+        self.pick_dist = math.hypot(xa, ya)
+        self.line_tilt.pop("_pick", None)     # a fail before the line is solved logs no tilt from the last pick
         grip_z = min(max(za - GRIP_BELOW_TOP_M, MIN_GRIP_Z_M), MAX_GRIP_Z_M)
         route, start = self._high_route((xa, ya), tag="_xp")
         self._solve_down("_pick", (xa, ya), grip_z, jaw_yaws(yaw, self.base), start)
@@ -1283,6 +1309,7 @@ class ArmNode:
     async def _run(self, cmd: dict) -> None:
         try:
             self.delicate = False             # _pick_steps sets it for a delicate pick_at
+            self.pick_dist = None
             self.moved = False                # a move went out for this command (a fail then holds the arm)
             self.timing = []
             planned_from = time.monotonic()
@@ -1301,6 +1328,9 @@ class ArmNode:
             if missing:
                 raise StopMove(f"positions not taught yet: {', '.join(missing)}")
             slow_asked = cmd.get("speed") == "slow"
+            here = math.hypot(*self.mover.tcp(self.mover.current())[:2])
+            far = max(here, self.pick_dist or 0.0) if cmd.get("action") in ("pick_at", "hover_at") else here
+            await self._m2_torque(m2_torque_for(far))
             await self._steps(steps, slow_asked)
             self.result = "ok"
         except StopMove as e:
@@ -1313,6 +1343,14 @@ class ArmNode:
                     await self.mover.hold()
                 except Exception:
                     pass
+            try:                              # back to normal once the tip is in close again
+                here = math.hypot(*self.mover.tcp(self.mover.current())[:2])
+                if m2_torque_for(here) < (self.m2_torque or M2_TORQUE_NORMAL):
+                    await self._m2_torque(m2_torque_for(here))
+            except Exception as e:
+                print(f"  m2 torque: couldn't set it back ({e!r})", flush=True)
+            if self.result == "fail" and self.pick_dist is not None:
+                self._log_pick_fail(cmd)
             self.busy = False
             print(f"{time.strftime('%H:%M:%S')} {self.action}: {self.result}" + (f" ({self.reason})" if self.reason else ""), flush=True)
             if self.timing:      # where the time went, s per step (~ = passed through)
@@ -1654,6 +1692,26 @@ class ArmNode:
             await self._steps([("pose", n) for n in reversed([f"{name}_above"] + low[:-1])], slow_asked)
             await self._aim(name, slow_asked)                    # look again: the close may have nudged it
             await self._steps([("approach", n) for n in self.lines[name][1]], slow_asked)   # straight down again
+
+    async def _m2_torque(self, limit: int) -> None:
+        if limit != self.m2_torque:
+            await self.mover.set_torque(2, limit)
+            print(f"  m2 torque limit {limit / 10:.0f}%" + (f" (pick {self.pick_dist * 100:.0f} cm out)" if self.pick_dist else ""), flush=True)
+            self.m2_torque = limit
+
+    def _log_pick_fail(self, cmd: dict) -> None:
+        """One line per failed pick_at/hover_at in PICK_FAILS_FILE: how far out, with what m2 torque, and why."""
+        row = {"time": time.strftime("%a %H:%M:%S"), "action": self.action, "tool": cmd.get("tool"),
+               "dist_cm": round(self.pick_dist * 100, 1), "x_mm": cmd.get("x_mm"), "y_mm": cmd.get("y_mm"),
+               "m2_torque_pct": (self.m2_torque or M2_TORQUE_NORMAL) / 10,
+               "tilt_deg": round(math.degrees(self.line_tilt.get("_pick", 0.0))), "moved": bool(getattr(self, "moved", False)),
+               "reason": self.reason}
+        print(f"  pick fail {row['dist_cm']} cm out, m2 torque {row['m2_torque_pct']:.0f}%: {self.reason}", flush=True)
+        try:
+            with open(PICK_FAILS_FILE, "a") as f:
+                f.write(json.dumps(row) + "\n")
+        except OSError as e:
+            print(f"  pick fail: couldn't write {PICK_FAILS_FILE.name} ({e})", flush=True)
 
     async def _jaw_torque(self, limit: int) -> None:
         """Set motor 8's torque limit before a close: low for delicate tools, normal for the rest. A low one left
