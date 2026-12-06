@@ -864,8 +864,9 @@ class ArmNode:
                                   slow_asked, DELICATE_CLOSE_FACTOR)
                 print(f"  gripped gently on piezo contact (jaws at {opening:.2f})", flush=True)
                 return
-            if status == "stalled" and opening >= GRIP_EMPTY_BELOW:
-                # holding: ease off a little so the servo doesn't strain against the handle
+            if status in ("stalled", "timeout") and opening >= GRIP_EMPTY_BELOW:
+                # holding: ease off a little so the servo doesn't strain against the handle. "timeout": the servo
+                # stopped on the handle without reporting a stall (Sun 6 Dec 02:50: jaws at 0.47 on the screwdriver)
                 await self._drive({8: self.mover.gripper_angle(min(opening + GRIP_RELIEVE, GRIP_OPEN))}, slow_asked)
                 print(f"  gripped (jaws at {opening:.2f})", flush=True)
                 return

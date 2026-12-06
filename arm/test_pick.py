@@ -277,3 +277,18 @@ def test_pick_from_low_rises_straight_up_then_crosses_high_never_upright():
         first_over = arm[len(rise)]
         assert [first_over[m] for m in (1, 2, 3)] == pytest.approx([0.15, 0.0, TRANSIT_Z_M[0]])   # across high
     asyncio.run(go())
+
+
+def test_jaws_stopped_on_the_tool_count_as_a_grip_even_on_timeout():
+    async def go():
+        node, mover = make()
+        real = mover.move
+
+        async def move(angles, speed, accel=10):
+            r = await real(angles, speed, accel)
+            return "timeout" if r == "stalled" else r
+        mover.move = move
+        await run(node, pick())
+        assert node.result == "ok", node.reason
+        assert len([e for e in mover.log if e[0] == "move" and e[1] == {8: 0.0}]) == 1
+    asyncio.run(go())
