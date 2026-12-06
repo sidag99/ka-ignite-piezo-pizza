@@ -12,8 +12,9 @@ An action whose positions are not taught yet fails at once without moving.
 pick_at (A11 + A13): the tool's mat position from C (x_mm, y_mm, z_mm, yaw_deg) -> arm frame with
 common/arm_base.json (A7, see measure_base.py) -> IK solves for "above" and "down" with the gripper pointing
 straight down and the jaws across the tool, all before the arm moves (unreachable = fail, nothing moved).
-Then: up to upright, jaws open, above, slowly down, close; the jaws stop short on the tool ("stalled") or
-close fully (missed: open, up, down again, one more try, then fail); ease off a little; straight back up.
+Then: up to upright, jaws open, across high above the tool (TRANSIT_Z_M), straight down a vertical line of
+waypoints (the last APPROACH_M slowly), close; the jaws stop short on the tool ("stalled") or close fully
+(missed: open, up, down again, one more try, then fail); ease off a little; straight back up the same line.
 Delicate tools (B's piezo pad, gripper/piezo): for a tool marked "stop_on_contact" in gripper/limits.json
 (or a pick_at with "delicate": true) the jaws close slower and stop the moment the pad feels contact, then
 squeeze only DELICATE_SQUEEZE more, instead of closing until the servo stalls. No gripper/piezo messages
@@ -78,6 +79,13 @@ GRIP_BELOW_TOP_M = 0.01   # grip this far below the top C reports (z_mm), so the
 APPROACH_M = (0.05, 0.035, 0.025)   # go this high above the grip first, then straight down; lower ones only
                                     # where the arm can't hover higher (the edge of reach, 22-24 cm out)
 APPROACH_FACTOR = 0.4     # the last bit down: 40% of normal speed
+TRANSIT_Z_M = (0.15, 0.12, 0.10, 0.09, 0.08, 0.07)  # cross over to the tool this high (tool point above the mat,
+                          # the highest the arm reaches there), then straight down: never sweep low past other tools.
+                          # Gripper pointing down, the real arm reaches ~90 mm up at 18 cm out, ~58 mm at 21 cm
+                          # (offline check, Sun 6 Dec): from upright the tool point only comes down to this height
+                          # at the very end of the swing, and the line down stays within 1 mm of the vertical
+LINE_STEP_M = 0.02        # the straight line down and back up is waypoints this far apart (one joint move
+                          # between two of them bends off the line by only a mm or so)
 MAX_REACH_M = 0.26        # quick refusal; the IK has the final say (about 0.24 m with the gripper down)
 GRIP_CLOSE_TARGET = 0.0   # close fully: "stalled" on the way = the jaws met the tool
 GRIP_SHUT = 0.174         # a full close with nothing held stops here (new grips, Sat 5 Dec 23:30: 0.174 twice)
@@ -351,6 +359,14 @@ class FakeMover:
         self._held.set()
 
 
+def _line(top: float, bottom: float) -> list[float]:
+    """Heights from top down to bottom (both in), evenly, at most LINE_STEP_M apart."""
+    if top - bottom < 1e-6:
+        return [top]
+    n = math.ceil((top - bottom) / LINE_STEP_M - 1e-9)
+    return [top - (top - bottom) * i / n for i in range(n + 1)]
+
+
 def load_delicate_tools(path: Path = LIMITS_FILE) -> set[str]:
     """Tools B marked "stop_on_contact" in gripper/limits.json (the piezo stops their close)."""
     try:
@@ -383,6 +399,8 @@ class ArmNode:
         self._task: asyncio.Task | None = None
         self.delicate_tools = set(delicate_tools or ())
         self.delicate = False                 # the pick in progress is a delicate tool
+        self.lines: dict[str, tuple[list[str], list[str]]] = {}   # _pick/_place: waypoint names (high part, slow part)
+        self.line_top: dict[str, float] = {}
         self.piezo_seen_at: float | None = None
         self.piezo_contact_at: float | None = None
 
@@ -456,6 +474,9 @@ class ArmNode:
                     ("grip", GRIP_CLOSED_DEFAULT), ("pose", f"above_{tool}")]
         if action == "pick_at":
             return self._pick_steps(cmd)
+        if action == "hover_at":
+            # pick_at's way in, stopping above the tool with the jaws open (to look at it with the gripper camera)
+            return self._pick_steps(cmd, hover=True)
         if action == "place_in_holder":
             return self._place_steps()
         if action == "dance":
@@ -487,25 +508,49 @@ class ArmNode:
 
     def _solve_down(self, name: str, xy: tuple[float, float], z_low: float,
                     yaws: list[float], start: list[float]) -> None:
-        """Solve <name>_above and <name>_down (gripper pointing down) into self.poses before anything moves.
-        Tries each approach height (highest first) with each jaw direction. StopMove if none works."""
+        """Solve the way down (gripper pointing down) into self.poses before anything moves: <name>_high as
+        high above the spot as the arm reaches (TRANSIT_Z_M), waypoints every LINE_STEP_M straight down to
+        <name>_above (APPROACH_M over the grip), more to <name>_down. self.lines[name] = (high part, slow part).
+        Tries each approach height (highest first), jaw direction and crossing height. StopMove if none works."""
         dist = math.hypot(*xy)
         if dist > MAX_REACH_M:
             raise StopMove(f"{dist * 100:.0f} cm from the arm base: out of reach (about 20 cm)")
         problems = []
         for rise in APPROACH_M:
+            above_z = z_low + rise
             for yaw in yaws:
-                above, why = self.mover.solve_tcp((xy[0], xy[1], z_low + rise), yaw, start)
-                if above is not None and why is None:
-                    down, why = self.mover.solve_tcp((xy[0], xy[1], z_low), yaw, above)
-                    if down is not None and why is None:
-                        self.poses[f"{name}_above"], self.poses[f"{name}_down"] = above, down
+                for top in [t for t in TRANSIT_Z_M if t > above_z + 1e-6] + [above_z]:
+                    heights = _line(top, above_z) + _line(above_z, z_low)[1:]
+                    poses, seed, why = [], start, None
+                    for z in heights:
+                        angles, why = self.mover.solve_tcp((xy[0], xy[1], z), yaw, seed)
+                        if angles is None or why is not None:
+                            break
+                        poses.append(angles)
+                        seed = angles
+                    if len(poses) == len(heights):
+                        n_high = len(_line(top, above_z))
+                        names = [f"{name}_high"] + [f"{name}_line{i}" for i in range(1, n_high - 1)] + [f"{name}_above"]
+                        names = names[-n_high:]          # no crossing above: _high is _above itself
+                        names += [f"{name}_line{i}" for i in range(n_high, len(heights) - 1)] + [f"{name}_down"]
+                        self.poses.update(zip(names, poses))
+                        self.lines[name] = (names[:n_high], names[n_high:])
+                        self.line_top[name] = top
                         return
-                problems.append(f"{rise * 1000:.0f} mm up, jaws {math.degrees(yaw):.0f} deg: {why}")
-        raise StopMove(f"can't reach ({xy[0] * 1000:.0f}, {xy[1] * 1000:.0f}) mm: " + "; ".join(problems))
+                    problems.append(f"{z * 1000:.0f} mm up (from {top * 1000:.0f}), jaws {math.degrees(yaw):.0f} deg: {why}")
+        raise StopMove(f"can't reach ({xy[0] * 1000:.0f}, {xy[1] * 1000:.0f}) mm: " + "; ".join(problems[:6]))
 
-    def _pick_steps(self, cmd: dict) -> list[tuple[str, object]]:
-        """pick_at: up, jaws open, above the tool, slowly down, close (one retry), straight back up."""
+    def _down_steps(self, name: str) -> list[tuple[str, object]]:
+        high, low = self.lines[name]
+        return [("pose", n) for n in high] + [("approach", n) for n in low]
+
+    def _up_steps(self, name: str) -> list[tuple[str, object]]:
+        high, low = self.lines[name]
+        return [("pose", n) for n in reversed(high + low[:-1])]
+
+    def _pick_steps(self, cmd: dict, hover: bool = False) -> list[tuple[str, object]]:
+        """pick_at: up, jaws open, across high, straight down, close (one retry), straight back up.
+        hover: stop at _pick_above with the jaws open."""
         if self.base is None:
             raise StopMove("common/arm_base.json not measured yet (A7)")
         try:
@@ -517,10 +562,12 @@ class ArmNode:
         route, start = self._via_upright()
         self._solve_down("_pick", (xa, ya), grip_z, jaw_yaws(yaw, self.base), start)
         self.delicate = bool(cmd.get("delicate")) or cmd.get("tool") in self.delicate_tools
+        high, low = self.lines["_pick"]
         print(f"  pick_at mat ({x:.0f}, {y:.0f}) mm, yaw {yaw:.0f} deg -> arm ({xa * 1000:.0f}, {ya * 1000:.0f}) mm, "
-              f"grip at z {grip_z * 1000:.0f} mm", flush=True)
-        return route + [("grip", GRIP_OPEN), ("pose", "_pick_above"), ("approach", "_pick_down"),
-                        ("close", "_pick"), ("pose", "_pick_above")]
+              f"grip at z {grip_z * 1000:.0f} mm, straight down from {self.line_top['_pick'] * 1000:.0f} mm ({len(high + low)} waypoints)", flush=True)
+        if hover:
+            return route + [("grip", GRIP_OPEN)] + [("pose", n) for n in high]
+        return route + [("grip", GRIP_OPEN)] + self._down_steps("_pick") + [("close", "_pick")] + self._up_steps("_pick")
 
     def _place_steps(self) -> list[tuple[str, object]]:
         """place_in_holder (no holders): put the tool held down at the drop spot, then home."""
@@ -531,8 +578,7 @@ class ArmNode:
         xa, ya, _ = mat_to_arm(self.drop_spot["x_mm"], self.drop_spot["y_mm"], 0.0, self.base)
         route, start = self._via_upright()
         self._solve_down("_place", (xa, ya), PLACE_Z_M, [0.0, math.pi / 2, -math.pi / 2], start)
-        steps = route + [("pose", "_place_above"), ("approach", "_place_down"), ("grip", GRIP_OPEN),
-                         ("pose", "_place_above")]
+        steps = route + self._down_steps("_place") + [("grip", GRIP_OPEN)] + self._up_steps("_place")
         home = "home" if "home" in self.poses else "rest"
         return steps + ([("pose", "upright")] if "upright" in self.poses else []) + [("slow_pose", home)]
 
@@ -574,7 +620,7 @@ class ArmNode:
             steps = self._plan(cmd)
             missing = [n for kind, n in steps if kind in ("pose", "slow_pose", "approach", "dance_pose", "dance_climb")
                        and n not in self.poses]
-            if cmd.get("action") in ("pick_at", "place_in_holder"):
+            if cmd.get("action") in ("pick_at", "hover_at", "place_in_holder"):
                 await asyncio.sleep(0.15)  # the IK solves blocked the loop: let the newest safety/state arrive
             if missing:
                 raise StopMove(f"positions not taught yet: {', '.join(missing)}")
@@ -705,8 +751,11 @@ class ArmNode:
             if attempt == 2:
                 raise StopMove("nothing in the jaws after 2 tries")
             await self._step("grip", GRIP_OPEN, slow_asked)
-            await self._step("pose", f"{name}_above", slow_asked)
-            await self._step("approach", f"{name}_down", slow_asked)
+            low = self.lines[name][1]
+            for n in reversed([f"{name}_above"] + low[:-1]):     # straight up to _above
+                await self._step("pose", n, slow_asked)
+            for n in low:                                        # and straight down again
+                await self._step("approach", n, slow_asked)
 
 
     async def _close_delicate(self, slow_asked: bool) -> str:

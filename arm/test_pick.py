@@ -7,7 +7,7 @@ import time
 
 import pytest
 
-from arm_node import APPROACH_FACTOR, GRIP_RELIEVE, MIN_GRIP_Z_M, NORMAL_SPEED, ArmNode, FakeMover
+from arm_node import APPROACH_FACTOR, GRIP_RELIEVE, LINE_STEP_M, MIN_GRIP_Z_M, NORMAL_SPEED, TRANSIT_Z_M, ArmNode, FakeMover
 from mat_frame import arm_to_mat, fit_base, jaw_yaws, mat_to_arm
 
 # Arm base 300 mm along the mat's near edge, 50 mm in from it, facing mat +y (into the mat).
@@ -72,6 +72,18 @@ def test_fit_base_needs_two_points():
         fit_base([((0, 0), (0.1, 0.1))])
 
 
+# ---- hover_at ----
+def test_hover_stops_above_with_the_jaws_open():
+    async def go():
+        node, mover = make()
+        await run(node, dict(pick(), action="hover_at"))
+        assert node.result == "ok", node.reason
+        moves = [e for e in mover.log if e[0] == "move"]
+        assert [sorted(m[1]) for m in moves] == [ARM, [8]] + [ARM] * 6   # up, open, high, down the line to above
+        assert mover.current()[:7] == pytest.approx(node.poses["_pick_above"][:7])
+    asyncio.run(go())
+
+
 # ---- pick_at ----
 def test_pick_sequence():
     async def go():
@@ -79,13 +91,29 @@ def test_pick_sequence():
         await run(node, pick())
         assert node.result == "ok", node.reason
         moves = [e for e in mover.log if e[0] == "move"]
-        # up, open, above, down (slow), close (stalls on the tool), ease off, back up
-        assert [sorted(m[1]) for m in moves] == [ARM, [8], ARM, ARM, [8], [8], ARM]
-        assert moves[3][2] == int(NORMAL_SPEED * APPROACH_FACTOR)
+        # up, open, high, 5 down to above, 3 slowly down, close (stalls on the tool), ease off, 8 back up the line
+        assert [sorted(m[1]) for m in moves] == [ARM, [8]] + [ARM] * 9 + [[8], [8]] + [ARM] * 8
+        assert {m[2] for m in moves[8:11]} == {int(NORMAL_SPEED * APPROACH_FACTOR)}
         above, down = node.poses["_pick_above"], node.poses["_pick_down"]
         assert above[:2] == pytest.approx([0.15, 0.0]) and down[2] == pytest.approx(MIN_GRIP_Z_M)
         assert above[2] - down[2] == pytest.approx(0.05)
+        assert mover.current()[:3] == pytest.approx([0.15, 0.0, TRANSIT_Z_M[0]])   # ends high above the spot
         assert mover.gripper_fraction() == pytest.approx(0.25 + GRIP_RELIEVE)   # eased off from 0.25
+    asyncio.run(go())
+
+
+def test_way_down_is_a_vertical_line_from_high_up():
+    async def go():
+        node, mover = make()
+        await run(node, pick())
+        arm_moves = [m[1] for m in mover.log if m[0] == "move" and sorted(m[1]) == ARM][1:]   # after upright
+        xs = {round(m[1], 6) for m in arm_moves}
+        ys = {round(m[2], 6) for m in arm_moves}
+        zs = [m[3] for m in arm_moves]
+        assert xs == {0.15} and ys == {0.0}                       # never off the spot's vertical
+        assert zs[0] == pytest.approx(TRANSIT_Z_M[0])             # crosses over high
+        down = zs[:zs.index(min(zs)) + 1]
+        assert all(0 < a - b <= LINE_STEP_M + 1e-9 for a, b in zip(down, down[1:]))
     asyncio.run(go())
 
 
@@ -155,8 +183,8 @@ def test_place_at_drop_spot():
         await run(node, {"action": "place_in_holder", "tool": "screwdriver"})
         assert node.result == "ok", node.reason
         moves = [e for e in mover.log if e[0] == "move"]
-        # up, above the drop spot, down (slow), open, up, up to upright, home
-        assert [sorted(m[1]) for m in moves] == [ARM, ARM, ARM, [8], ARM, ARM, ARM]
+        # up, high above the drop spot, 4 down the line to above, 3 slowly down, open, 7 back up, upright, home
+        assert [sorted(m[1]) for m in moves] == [ARM] * 9 + [[8]] + [ARM] * 9
         assert node.poses["_place_down"][:2] == pytest.approx(list(mat_to_arm(150, 50, 0, BASE)[:2]))
     asyncio.run(go())
 

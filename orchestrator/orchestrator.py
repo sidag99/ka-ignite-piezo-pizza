@@ -52,7 +52,8 @@ GRIPPER_MAX_AGE_S = 1.0  # gripper/state older than this: the gripper isn't ther
 PICK_TRIES = 2           # tidy: give up on a tool after this many failed picks
 DROP_SPOT_FILE = Path(__file__).resolve().parent.parent / "common" / "drop_spot.json"
 ARM_BASE_FILE = Path(__file__).resolve().parent.parent / "common" / "arm_base.json"
-REACH_MM = 240           # the arm picks (gripper pointing down) up to about this far from its base axis
+REACH_MM = 255           # the arm picks (gripper pointing down) up to about this far from its base axis: the IK
+                         # reaches 25-26 cm for a low grip (offline check, Sun 6 Dec); 240 refused a pencil at 258
 
 
 def load_drop_spot(path: Path = DROP_SPOT_FILE) -> dict | None:
