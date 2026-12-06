@@ -5,7 +5,7 @@ import time
 
 import pytest
 
-from arm_node import GRIP_OPEN, GRIP_SHUT, SPIN_MARGIN_RAD, DANCE_BASE_TURN, DANCE_CLIMB_SPEED, DANCE_KEYS, DANCE_SPEED, HOME_DOWN_FACTOR, SLOW_FACTOR, NORMAL_SPEED, ArmNode, FakeMover, SafetyGate
+from arm_node import GRIP_OPEN, JAW_CLOSE_TO, SPIN_MARGIN_RAD, DANCE_BASE_TURN, DANCE_CLIMB_SPEED, DANCE_KEYS, DANCE_SPEED, HOME_DOWN_FACTOR, SLOW_FACTOR, NORMAL_SPEED, ArmNode, FakeMover, SafetyGate
 
 POSES = {"rest": [0.1] * 8, "handover": [0.2] * 8, "above_screwdriver": [0.3] * 8, "in_screwdriver": [0.4] * 8}
 
@@ -250,7 +250,7 @@ def test_jaw_open_and_close():
         safety(node, "RUN")
         await run_cmd(node, {"action": "jaw_close"})
         grips = [e[1][8] for e in mover.log if e[0] == "move"]
-        assert node.result == "ok" and grips == [mover.gripper_angle(GRIP_OPEN), mover.gripper_angle(GRIP_SHUT)]
+        assert node.result == "ok" and grips == [mover.gripper_angle(GRIP_OPEN), mover.gripper_angle(JAW_CLOSE_TO)]
     asyncio.run(go())
 
 

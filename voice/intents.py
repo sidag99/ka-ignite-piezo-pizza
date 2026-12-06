@@ -17,6 +17,15 @@ ACTION_WORDS = {
     "home": ["go home", "home position", "back home"],
     "tidy": ["tidy", "tidy up", "clean up", "put it back", "put them back",
              "put back", "put away", "put it away", "tide up"],
+    "dance": ["dance", "dancing", "boogie", "show us a dance", "do a dance"],
+    # stop box menu moves, by voice too (common/topics.md voice/intent)
+    "upright": ["upright", "up right", "stand up", "straight up", "stand tall", "go up"],
+    "jaw_open": ["open", "open the jaws", "open jaws", "open jaw", "open the gripper", "open gripper",
+                 "release", "let go", "drop it"],
+    "jaw_close": ["close", "close the jaws", "close jaws", "close jaw", "close the gripper", "close gripper",
+                  "clothes"],
+    "wrist_spin": ["spin", "spin the wrist", "spin wrist", "turn the wrist", "turn wrist", "rotate the wrist",
+                   "rotate wrist", "twist", "wrist"],
 }
 
 # "put the cutter back" is tidy, not a fetch of the cutter.
@@ -29,7 +38,19 @@ TOOL_WORDS = {
                # common mishearings of "cutter"
                "cut out", "cut her", "cuter", "cutters please", "kutter", "cotter", "cuttor"],
     "tool3": ["pliers", "plier", "player", "players", "needle nose", "needlenose", "tool three", "tool 3"],
+    "pencil": ["pencil", "pencils", "pensil"],
+    "lip_balm": ["lip balm", "lipbalm", "lip bomb", "lip bam", "lip balms", "chapstick", "chap stick", "lip salve"],
+    "forceps": ["forceps", "forcep", "force ups", "forsaps", "tweezers", "tweezer"],
 }
+
+
+# Always-listening mode (voice_server.py, ?wake=1): a sentence counts only if it also says one of these,
+# so people talking near the bench ("pass me the cutter") don't move the arm. "stop" needs no wake word.
+WAKE_WORDS = ["robot", "robots", "robo", "robert", "hey robot"]
+
+
+def has_wake_word(text):
+    return _has(normalize(text or ""), WAKE_WORDS)
 
 
 def normalize(text):

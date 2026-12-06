@@ -52,7 +52,8 @@ NORMAL_SPEED = 300  # servo steps/s
 ACCEL = 10
 GRIP_OPEN = 0.95  # 1.0 strains the gripper against its end stop
 GRIP_CLOSED_DEFAULT = 0.2  # until B's close_gentle takes over
-GRIP_SHUT = 0.05          # jaw_close (stop box CLOSE JAW): nearly shut, not straining against the stop
+JAW_CLOSE_TO = 0.19       # jaw_close (stop box CLOSE JAW): where the gripped jaws just touch, so no straining
+                          # (measured Sat 5 Dec 23:30 with the new grips: touch ~0.185, squeezed 0.174)
 SPIN_MARGIN_RAD = 0.05    # wrist_spin turns to this far inside each end of the wrist's range
 WATCH_PERIOD_S = 0.05
 # arm/joints (for the status screen's 3D arm): positions of these model frames, base to tool point.
@@ -75,8 +76,8 @@ APPROACH_M = (0.05, 0.035, 0.025)   # go this high above the grip first, then st
 APPROACH_FACTOR = 0.4     # the last bit down: 40% of normal speed
 MAX_REACH_M = 0.26        # quick refusal; the IK has the final say (about 0.24 m with the gripper down)
 GRIP_CLOSE_TARGET = 0.0   # close fully: "stalled" on the way = the jaws met the tool
-GRIP_SHUT = 0.17          # the jaws meet here (grip pads fitted Sat 5 Dec: measured stall at 0.172, not 0)
-GRIP_EMPTY_BELOW = GRIP_SHUT + 0.03   # jaws closer than this after the close: nothing between them
+GRIP_SHUT = 0.174         # a full close with nothing held stops here (new grips, Sat 5 Dec 23:30: 0.174 twice)
+GRIP_EMPTY_BELOW = GRIP_SHUT + 0.02   # jaws closer than this after the close: nothing between them (touch ~0.185)
 GRIP_RELIEVE = 0.05       # after a stalled close, back off this much so the servo doesn't strain (IK API advice)
 PLACE_Z_M = 0.03          # release the tool this high above the mat at the drop spot
 HOME_DOWN_FACTOR = 0.9    # the last bit down to home: 90% of normal speed (was 30%, too slow; Sat 5 Dec)
@@ -409,7 +410,7 @@ class ArmNode:
         if action == "jaw_open":
             return [("grip", GRIP_OPEN)]
         if action == "jaw_close":
-            return [("grip", GRIP_SHUT)]
+            return [("grip", JAW_CLOSE_TO)]
         if action == "wrist_spin":
             return self._spin_steps()
         if action == "go_handover":

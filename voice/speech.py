@@ -18,7 +18,6 @@ import wave
 
 import numpy as np
 import requests
-import sounddevice as sd
 
 API = "https://api.elevenlabs.io/v1"
 SAMPLE_RATE = 16000          # microphone recording rate
@@ -76,7 +75,9 @@ def _tts_pcm(text, timeout=10):
     """Text -> raw 16-bit PCM at TTS_RATE from ElevenLabs, cached on disk by text."""
     voice = os.environ.get("ELEVENLABS_VOICE_ID", "JBFqnCBsd6RMkjVDRZzb")
     model = os.environ.get("ELEVENLABS_TTS_MODEL", "eleven_flash_v2_5")
-    cached = CACHE / (hashlib.sha1(f"{voice}|{model}|{text}".encode()).hexdigest() + ".pcm")
+    # English only: the multilingual model otherwise guesses the language of short lines ("Stop!") and
+    # reads them with another accent. "en" is in the key so clips made before this aren't reused.
+    cached = CACHE / (hashlib.sha1(f"{voice}|{model}|en|{text}".encode()).hexdigest() + ".pcm")
     if cached.exists():
         return cached.read_bytes()
     if not _key():
@@ -85,7 +86,7 @@ def _tts_pcm(text, timeout=10):
         f"{API}/text-to-speech/{voice}",
         params={"output_format": f"pcm_{TTS_RATE}"},
         headers={"xi-api-key": _key(), "Content-Type": "application/json"},
-        json={"text": text, "model_id": model},
+        json={"text": text, "model_id": model, "language_code": "en"},
         timeout=timeout,
     )
     r.raise_for_status()
@@ -115,6 +116,7 @@ def speak(text):
     """Say text out loud and wait until done. ElevenLabs first, laptop voice if that fails.
     Returns "elevenlabs" or "offline"."""
     try:
+        import sounddevice as sd  # only here: the voice server needs no audio library
         pcm = _tts_pcm(text)
         sd.play(np.frombuffer(pcm, dtype=np.int16), TTS_RATE)
         sd.wait()

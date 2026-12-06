@@ -108,7 +108,7 @@ uvx --with paho-mqtt pytest arm/test_arm_node.py arm/test_pick.py
    ```
    Or the whole flow: orchestrator + `vision_node.py` running, then `fetch screwdriver`.
 
-Knobs at the top of `arm_node.py`: `MIN_GRIP_Z_M` (8 mm: lowest the jaw tips go), `GRIP_BELOW_TOP_M` (grip 10 mm under the top C reports), `APPROACH_M` (come down the last 50 mm straight; 35 or 25 mm at the edge of reach), `APPROACH_FACTOR` (that last bit at 40 % speed), `GRIP_SHUT` (0.17: where the padded jaws meet) and `GRIP_EMPTY_BELOW` (under 0.20 open after a close = missed; check each tool stalls above it). In `mat_frame.py`: `JAW_ACROSS_DEG` = 90 (jaws open across the tool's long axis; set 0 if they come down along it).
+Knobs at the top of `arm_node.py`: `MIN_GRIP_Z_M` (8 mm: lowest the jaw tips go), `GRIP_BELOW_TOP_M` (grip 10 mm under the top C reports), `APPROACH_M` (come down the last 50 mm straight; 35 or 25 mm at the edge of reach), `APPROACH_FACTOR` (that last bit at 40 % speed), `GRIP_SHUT` (0.174: an empty full close with the new grips) and `GRIP_EMPTY_BELOW` (under 0.194 open after a close = missed; the grips touch at ~0.185). Stop box CLOSE JAW goes to `JAW_CLOSE_TO` 0.19 (just touching). Re-measure if the grips change. In `mat_frame.py`: `JAW_ACROSS_DEG` = 90 (jaws open across the tool's long axis; set 0 if they come down along it).
 
 Keep tools within ~22 cm of the base (24 cm with the lower approach): on the mat (base at 307, 491) that's roughly y > 270 mm, x 120–500 mm. Further out the IK refuses and `pick_at` fails without moving; the orchestrator says the tool is too far.
 

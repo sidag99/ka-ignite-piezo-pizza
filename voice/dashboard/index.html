@@ -8,7 +8,9 @@
   Status screen for the 7" display (task D8). Serve this folder from the Mac and open it
   full screen on the Pi:  http://<Mac address>:8000/
   It reads the broker's WebSocket port (9001) on the host it was served from.
-  URL options: ?broker=192.168.1.10  ?port=9001  ?mat=600x400 (mat size in mm, x by y)
+  URL options: ?broker=192.168.1.10  ?port=9001  ?mat=554x400 (mat size in mm, x by y)  ?voice=1  ?cams=1
+  "Cameras": the overhead camera with the detector's boxes and the gripper camera (own connection, only while on).
+  "Voice here" (served by voice/voice_server.py): talk to the robot from this page and hear it here.
   No libraries: the small MQTT reader below is enough to subscribe (MQTT 3.1.1, QoS 0).
 -->
 <style>
@@ -16,6 +18,7 @@
     --bg: #101317; --panel: #1a1f26; --line: #2a313b; --text: #eef1f5; --muted: #8b95a3;
     --run: #1f9d55; --slow: #e8a317; --stop: #d7263d; --none: #4a525e;
     --screwdriver: #e5484d; --cutter: #3e8ef7; --tool3: #30a46c;
+    --pencil: #f5a524; --lip_balm: #d6409f; --forceps: #8e8ef7;
   }
   * { box-sizing: border-box; margin: 0; }
   html, body { height: 100%; background: var(--bg); color: var(--text);
@@ -71,12 +74,50 @@
   #says { white-space: normal; font-size: 2.8vh; display: -webkit-box; -webkit-line-clamp: 2;
     -webkit-box-orient: vertical; }
   .ok { color: #5ad18f; } .fail { color: #ff6b7a; }
+
+  /* Voice here: only on the page where someone pressed it (the Pi's screen stays as it was) */
+  #voiceBtn { font: inherit; font-size: 2.2vh; color: var(--text); background: var(--line); border: 1px solid #3a4350;
+    border-radius: .8vh; padding: .4vh 1vw; margin-right: 1.2vw; cursor: pointer; }
+  html.voice #voiceBtn { background: var(--text); color: var(--bg); }
+  #voice { display: none; margin-top: 1vh; gap: .8vh; }
+  html.voice #voice { display: grid; }   /* on <html>: render() rewrites body's class */
+  #voiceRow { display: flex; gap: .6vw; flex-wrap: wrap; align-items: stretch; }
+  #voice button { font: inherit; font-size: 2.4vh; font-weight: 650; color: var(--text); background: var(--line);
+    border: 1px solid #3a4350; border-radius: .8vh; padding: .9vh 1vw; cursor: pointer; touch-action: manipulation; }
+  #voice button:active { filter: brightness(1.4); }
+  #talk { flex: 1 1 50%; font-size: 3vh !important; padding: 1.6vh 1vw !important; }
+  #talk.rec { background: var(--stop) !important; border-color: var(--stop) !important; }
+  #talk:disabled { opacity: .45; cursor: default; }
+  #micBtn { flex: 0 0 auto; font-size: 3vh !important; padding: 1.6vh 1.2vw !important; }
+  #alwaysBtn { flex: 0 0 auto; font-size: 3vh !important; padding: 1.6vh 1.2vw !important; }
+  #alwaysBtn.on { background: var(--run) !important; border-color: var(--run) !important; }
+  #alwaysBtn.on.hearing { background: var(--cutter) !important; border-color: var(--cutter) !important; }
+  #micBtn.paused { background: var(--slow) !important; border-color: var(--slow) !important; color: #1b1300 !important; }
+  #voice button.tool-screwdriver { border-color: var(--screwdriver); }
+  #voice button.tool-cutter { border-color: var(--cutter); }
+  #voice button.tool-tool3 { border-color: var(--tool3); }
+  #voice button.tool-pencil { border-color: var(--pencil); }
+  #voice button.tool-lip_balm { border-color: var(--lip_balm); }
+  #voice button.tool-forceps { border-color: var(--forceps); }
+  #voice button.armtest { color: var(--muted); }
+  #camBtn { font: inherit; font-size: 2.2vh; color: var(--text); background: var(--line); border: 1px solid #3a4350;
+    border-radius: .8vh; padding: .4vh 1vw; margin-right: 1.2vw; cursor: pointer; }
+  html.cams #camBtn { background: var(--text); color: var(--bg); }
+  #camViews { display: none; grid-template-columns: 1.5fr 1fr; gap: 1.2vw; min-height: 0; }
+  html.cams #camViews { display: grid; }
+  html.cams #views { display: none; }
+  .camPanel { display: flex; flex-direction: column; min-height: 0; }
+  .camPanel canvas { flex: 1; min-height: 0; width: 100%; object-fit: contain; background: #0d0f12; border-radius: .8vh; }
+  .camPanel canvas.stale { opacity: .35; }
+  .camSub { font-size: 2vh; color: var(--muted); margin-top: .5vh; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #voiceStatus { font-size: 2vh; color: var(--muted); min-height: 2.6vh; }
+  #voiceStatus.warn { color: var(--slow); }
 </style>
 </head>
 <body class="NONE">
   <header>
     <div><b>Piezo Pizza</b> · workshop assistant arm</div>
-    <div><span class="dot" id="conn"></span><span id="connText">connecting…</span></div>
+    <div><button id="camBtn" title="Show the overhead and gripper cameras (key V)">Cameras</button><button id="voiceBtn" title="Talk to the robot from this page and hear it here">Voice here</button><span class="dot" id="conn"></span><span id="connText">connecting…</span></div>
   </header>
 
   <section class="panel" id="safety">
@@ -94,6 +135,29 @@
         <div id="command">—</div>
       </div>
       <div id="heardAge">&nbsp;</div>
+      <div id="voice">
+        <div id="voiceRow">
+          <button id="talk">Hold to talk (or hold SPACE)</button>
+          <button id="alwaysBtn" title="Listen all the time; a command needs the word robot (key A)">A Always listen</button>
+          <button id="micBtn" title="Pause the microphone: nothing is recorded until you turn it on again (key M)">M Pause mic</button>
+          <button data-i="fetch" data-t="screwdriver" class="tool-screwdriver">1 Screwdriver</button>
+          <button data-i="fetch" data-t="cutter" class="tool-cutter">2 Cutter</button>
+          <button data-i="fetch" data-t="tool3" class="tool-tool3">3 Pliers</button>
+          <button data-i="fetch" data-t="pencil" class="tool-pencil">4 Pencil</button>
+          <button data-i="fetch" data-t="lip_balm" class="tool-lip_balm">5 Lip balm</button>
+          <button data-i="fetch" data-t="forceps" class="tool-forceps">6 Forceps</button>
+          <button data-i="tidy">T Tidy</button>
+          <button data-i="dance">D Dance</button>
+          <button data-i="home">H Home</button>
+          <button data-i="stop" title="Ends the current job. The real stop is the stop box.">S Stop job</button>
+          <button data-i="resume">R Resume</button>
+          <button data-i="upright" class="armtest" title="Arm straight up; HOME brings it back">U Upright</button>
+          <button data-i="jaw_open" class="armtest">O Open jaws</button>
+          <button data-i="jaw_close" class="armtest">C Close jaws</button>
+          <button data-i="wrist_spin" class="armtest">W Spin wrist</button>
+        </div>
+        <div id="voiceStatus">&nbsp;</div>
+      </div>
     </section>
     <div id="views">
       <section class="panel" id="matPanel">
@@ -103,6 +167,18 @@
       <section class="panel" id="armPanel">
         <div class="label">The arm, live</div>
         <div id="armWrap"><svg id="arm3d" preserveAspectRatio="xMidYMid meet"></svg></div>
+      </section>
+    </div>
+    <div id="camViews">
+      <section class="panel camPanel">
+        <div class="label">Overhead camera · what the detector sees</div>
+        <canvas id="camOver"></canvas>
+        <div class="camSub" id="camOverSub">&nbsp;</div>
+      </section>
+      <section class="panel camPanel">
+        <div class="label">Gripper camera</div>
+        <canvas id="camGrip"></canvas>
+        <div class="camSub" id="camGripSub">&nbsp;</div>
       </section>
     </div>
   </div>
@@ -129,12 +205,18 @@
 const params = new URLSearchParams(location.search);
 const BROKER = params.get("broker") || location.hostname || "localhost";
 const PORT = params.get("port") || "9001";
-const [MAT_W, MAT_H] = (params.get("mat") || "600x400").split("x").map(Number);
+const [MAT_W, MAT_H] = (params.get("mat") || "554x400").split("x").map(Number);   // marker 0->1, 0->3 centres (C7)
 const TOPICS = ["safety/state", "safety/estop", "vision/hand", "vision/tools",
-                "voice/intent", "arm/status", "arm/cmd", "arm/joints", "gripper/state", "ui/say"];
+                "voice/intent", "arm/status", "arm/cmd", "arm/joints", "gripper/state", "ui/say",
+                "gripper/seen", "gripper/piezo"];
+// Camera frames are big (30 a second from the overhead camera): only while "Cameras" is on, on their own connection.
+const CAM_TOPICS = ["cam/overhead", "cam/gripper", "vision/detections"];
 const STALE_MS = { "safety/state": 1000, "vision/hand": 1000, "vision/tools": 2000,
-                   "arm/status": 2000, "arm/joints": 1000, "gripper/state": 1000 };
-const TOOL_NAMES = { screwdriver: "screwdriver", cutter: "cutter", tool3: "pliers" };
+                   "arm/status": 2000, "arm/joints": 1000, "gripper/state": 1000,
+                   "gripper/seen": 1500, "gripper/piezo": 1000, "cam/overhead": 1500, "cam/gripper": 1500,
+                   "vision/detections": 1000 };
+const TOOL_NAMES = { screwdriver: "screwdriver", cutter: "cutter", tool3: "pliers",
+                     pencil: "pencil", lip_balm: "lip balm", forceps: "forceps" };
 const REASONS = { hand_in_work_zone: "Hand in the work zone", estop: "Stop button pressed",
                   heartbeat_lost: "Lost contact" };
 const ACTIONS = { home: "Going home", pick_from_holder: "Taking a tool from its holder",
@@ -149,7 +231,7 @@ function mqttSubscribe(url, topics, onMessage, onState) {
   const varlen = n => { const out = []; do { let d = n % 128; n = Math.floor(n / 128);
     if (n > 0) d |= 128; out.push(d); } while (n > 0); return out; };
   const packet = (head, body) => new Uint8Array([head, ...varlen(body.length), ...body]);
-  let ws, buf = new Uint8Array(0), pinger;
+  let ws, buf = new Uint8Array(0), pinger, closed = false;
 
   function open() {
     ws = new WebSocket(url, "mqtt");
@@ -158,7 +240,7 @@ function mqttSubscribe(url, topics, onMessage, onState) {
                                             ...str("dash-" + Math.random().toString(16).slice(2, 10))]));
     ws.onmessage = e => { const b = new Uint8Array(e.data), n = new Uint8Array(buf.length + b.length);
                           n.set(buf); n.set(b, buf.length); buf = n; parse(); };
-    ws.onclose = () => { clearInterval(pinger); buf = new Uint8Array(0); onState(false); setTimeout(open, 1000); };
+    ws.onclose = () => { clearInterval(pinger); buf = new Uint8Array(0); onState(false); if (!closed) setTimeout(open, 1000); };
     ws.onerror = () => ws.close();
   }
   function parse() {
@@ -181,6 +263,7 @@ function mqttSubscribe(url, topics, onMessage, onState) {
     }
   }
   open();
+  return { close() { closed = true; ws.close(); } };
 }
 
 // ---- state + rendering -------------------------------------------------------
@@ -191,7 +274,9 @@ let lastIntentAt = 0;
 function onMessage(topic, text) {
   let msg; try { msg = JSON.parse(text); } catch { return; }
   last[topic] = { msg, at: performance.now() };
+  if (topic === "cam/overhead" || topic === "cam/gripper") return;   // drawn by drawCams, a few times a second
   if (topic === "voice/intent") lastIntentAt = performance.now();
+  if (topic === "ui/say" && voiceOn && msg.text) sayQueue(msg.text);
   if (topic === "vision/tools") drawMat();
   render();
 }
@@ -242,12 +327,14 @@ function render() {
   }
 
   // Gripper
-  const g = fresh("gripper/state");
-  if (!g) { $("grip").textContent = "no data"; $("gripSub").innerHTML = "&nbsp;"; }
-  else {
-    $("grip").textContent = g.tug ? "Tug felt" : g.holding ? "Holding" : "Open";
-    $("gripSub").textContent = `open ${Math.round(g.pos_pct)}% · load ${Math.round(g.load_pct)}%`;
-  }
+  const g = fresh("gripper/state"), seen = fresh("gripper/seen"), pz = fresh("gripper/piezo");
+  const sees = seen ? (seen.tool ? `sees ${TOOL_NAMES[seen.tool] || seen.tool}` : "sees nothing") : null;
+  const pad = pz ? (pz.press ? "pad: pressed" : pz.touch ? "pad: touched" : pz.contact ? "pad: contact" : "pad: quiet") : null;
+  if (g) $("grip").textContent = g.tug ? "Tug felt" : g.holding ? "Holding" : "Open";
+  else $("grip").textContent = seen?.tool ? `Sees ${TOOL_NAMES[seen.tool] || seen.tool}` : "no data";
+  const gparts = [g ? `open ${Math.round(g.pos_pct)}% · load ${Math.round(g.load_pct)}%` : null, g ? sees : null, pad]
+    .filter(Boolean);
+  $("gripSub").innerHTML = gparts.length ? gparts.join(" · ") : "&nbsp;";
 
   const say = last["ui/say"]?.msg;
   if (say?.text) $("says").textContent = `“${say.text}”`;
@@ -326,6 +413,244 @@ function setConn(on) {
   $("conn").classList.toggle("on", on);
   $("connText").textContent = on ? `live · ${BROKER}` : `no broker at ${BROKER}:${PORT}, retrying…`;
 }
+
+// ---- Voice here (needs voice/voice_server.py serving this page) ---------------------
+// Hold the button or SPACE, speak, let go: the recording goes to the Mac as WAV, the Mac turns it into words
+// (ElevenLabs) and the fixed word lists in intents.py into a command. No AI decides anything here.
+let voiceOn = false, micStream = null, audioCtx = null, rec = null, micPaused = false;
+let always = null, robotTalkingUntil = 0;   // always-listening state; the mic is deaf while the robot speaks
+const KEY_CMDS = { "1": ["fetch", "screwdriver"], "2": ["fetch", "cutter"], "3": ["fetch", "tool3"],
+                   "4": ["fetch", "pencil"], "5": ["fetch", "lip_balm"], "6": ["fetch", "forceps"],
+                   t: ["tidy"], d: ["dance"], h: ["home"], s: ["stop"], r: ["resume"],
+                   u: ["upright"], o: ["jaw_open"], c: ["jaw_close"], w: ["wrist_spin"] };
+const MIN_TALK_MS = 300, MAX_TALK_MS = 8000;
+
+function status(text, warn) { $("voiceStatus").textContent = text || " "; $("voiceStatus").classList.toggle("warn", !!warn); }
+
+function setVoice(on) {
+  voiceOn = on;
+  document.documentElement.classList.toggle("voice", on);
+  if (on) {
+    audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+    audioCtx.resume();                                   // this click is what lets the page play sound
+    if (!navigator.mediaDevices?.getUserMedia)
+      status(`No microphone on ${location.origin} (browsers allow it only on localhost or https). Buttons work. `
+        + `On the Mac open http://localhost:${location.port || 80}; elsewhere add ${location.origin} in `
+        + `chrome://flags/#unsafely-treat-insecure-origin-as-secure`, true);
+    else status("Voice on: hold the button or SPACE and speak.");
+  }
+}
+
+function setMicPaused(paused) {
+  micPaused = paused;
+  if (paused) {
+    stopAlways();
+    if (rec) { clearTimeout(rec.timer); rec.proc.disconnect(); rec.src.disconnect(); rec = null; }   // drop, don't send
+    if (micStream) { micStream.getTracks().forEach(t => t.stop()); micStream = null; }  // browser's mic light goes off
+  }
+  $("micBtn").classList.toggle("paused", paused);
+  $("micBtn").textContent = paused ? "M Mic paused: turn on" : "M Pause mic";
+  $("talk").disabled = paused;
+  $("talk").classList.remove("rec");
+  $("talk").textContent = paused ? "Mic paused (buttons still work)" : "Hold to talk (or hold SPACE)";
+  status(paused ? "Mic paused: nothing is recorded. Buttons and keys still work." : "Mic on: hold the button or SPACE and speak.");
+}
+
+async function startTalk() {
+  if (!voiceOn || rec || micPaused) return;
+  if (!navigator.mediaDevices?.getUserMedia) return status("No microphone here: use the buttons.", true);
+  try {
+    micStream = micStream || await navigator.mediaDevices.getUserMedia(
+      { audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
+  } catch (e) { return status("Microphone blocked: allow it in the address bar, or use the buttons.", true); }
+  await audioCtx.resume();
+  const src = audioCtx.createMediaStreamSource(micStream), proc = audioCtx.createScriptProcessor(4096, 1, 1);
+  if (micPaused) return;                               // paused while the mic was being opened
+  rec = { src, proc, chunks: [], t0: performance.now(), timer: setTimeout(stopTalk, MAX_TALK_MS) };
+  proc.onaudioprocess = e => rec && rec.chunks.push(new Float32Array(e.inputBuffer.getChannelData(0)));
+  src.connect(proc); proc.connect(audioCtx.destination);
+  $("talk").classList.add("rec"); $("talk").textContent = "Listening… let go when done";
+  status("Listening…");
+}
+
+async function stopTalk() {
+  if (!rec) return;
+  const r = rec; rec = null;
+  clearTimeout(r.timer); r.proc.disconnect(); r.src.disconnect();
+  $("talk").classList.remove("rec"); $("talk").textContent = "Hold to talk (or hold SPACE)";
+  if (performance.now() - r.t0 < MIN_TALK_MS) return status("Too short: hold while you speak.");
+  sendHeard(r.chunks, false);
+}
+
+async function sendHeard(chunks, wake) {
+  status("Working out what you said…");
+  try {
+    const res = await fetch("/api/listen" + (wake ? "?wake=1" : ""), { method: "POST",
+      headers: { "Content-Type": "audio/wav" }, body: wav(chunks, audioCtx.sampleRate) });
+    const j = await res.json();
+    if (!res.ok) return status(j.error || "Didn't work: use the buttons.", true);
+    if (j.ignored) return status(`Ignored (no “robot”): “${j.heard}”`);
+    if (!j.intent) { status(`Heard “${j.heard || "nothing"}”: no command in it.`, true); return sayQueue("Sorry, I didn't catch that."); }
+    status(`Heard “${j.heard}” → ${j.intent}${j.tool ? " " + (TOOL_NAMES[j.tool] || j.tool) : ""}${j.sent === false ? " (NOT SENT: no broker)" : ""}`, j.sent === false);
+  } catch (e) { status("No voice server: start voice/voice_server.py on the Mac. Buttons need it too.", true); }
+}
+
+function wav(chunks, rate) {                             // Float32 chunks -> 16-bit mono WAV
+  const n = chunks.reduce((a, c) => a + c.length, 0), b = new DataView(new ArrayBuffer(44 + 2 * n));
+  const w = (o, s) => [...s].forEach((ch, i) => b.setUint8(o + i, ch.charCodeAt(0)));
+  w(0, "RIFF"); b.setUint32(4, 36 + 2 * n, true); w(8, "WAVEfmt "); b.setUint32(16, 16, true);
+  b.setUint16(20, 1, true); b.setUint16(22, 1, true); b.setUint32(24, rate, true); b.setUint32(28, rate * 2, true);
+  b.setUint16(32, 2, true); b.setUint16(34, 16, true); w(36, "data"); b.setUint32(40, 2 * n, true);
+  let o = 44;
+  for (const c of chunks) for (const v of c) { b.setInt16(o, Math.max(-1, Math.min(1, v)) * 0x7fff, true); o += 2; }
+  return new Blob([b], { type: "audio/wav" });
+}
+
+async function sendCmd(intent, tool) {
+  try {
+    const res = await fetch("/api/intent", { method: "POST", headers: { "Content-Type": "application/json" },
+                                             body: JSON.stringify({ intent, tool: tool || null }) });
+    const j = await res.json();
+    status(res.ok ? `Sent: ${intent}${tool ? " " + (TOOL_NAMES[tool] || tool) : ""}` : (j.error || "Not sent"), !res.ok);
+  } catch (e) { status("No voice server: start voice/voice_server.py on the Mac.", true); }
+}
+
+// The robot's voice: ElevenLabs through the Mac (cached), the browser's own voice if that fails. One at a time.
+let speaking = Promise.resolve();
+function sayQueue(text) { speaking = speaking.then(() => sayNow(text)).catch(() => {}); }
+async function sayNow(text) {
+  robotTalkingUntil = Infinity;                          // always-listening must not hear the robot itself
+  try {
+    const res = await fetch("/api/tts?text=" + encodeURIComponent(text));
+    if (!res.ok) throw new Error("tts " + res.status);
+    const url = URL.createObjectURL(await res.blob()), a = new Audio(url);
+    await new Promise((ok, bad) => { a.onended = ok; a.onerror = bad; a.play().catch(bad); });
+    URL.revokeObjectURL(url);
+  } catch (e) {
+    if (!window.speechSynthesis) return;
+    await new Promise(ok => {
+      const u = new SpeechSynthesisUtterance(text);
+      u.lang = "en-US";                                  // an English voice, not the system default
+      u.voice = speechSynthesis.getVoices().find(v => v.lang === "en-US") ||
+                speechSynthesis.getVoices().find(v => v.lang.startsWith("en")) || null;
+      u.onend = ok; u.onerror = ok; speechSynthesis.speak(u);
+    });
+  } finally {
+    robotTalkingUntil = performance.now() + 600;       // and a little after: the room's echo
+  }
+}
+
+// ---- Always listening: the sound level says when someone starts and stops talking; each sentence goes to
+// the Mac like a held button, with ?wake=1 so it counts only with the word "robot" (stop needs none).
+const BLOCK = 4096, END_SILENCE_MS = 700, MIN_SPEECH_MS = 400;
+async function startAlways() {
+  if (always || micPaused) return;
+  if (!navigator.mediaDevices?.getUserMedia) return status("No microphone here: use the buttons.", true);
+  try {
+    micStream = micStream || await navigator.mediaDevices.getUserMedia(
+      { audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
+  } catch (e) { return status("Microphone blocked: allow it in the address bar, or use the buttons.", true); }
+  await audioCtx.resume();
+  if (micPaused || always) return;
+  const src = audioCtx.createMediaStreamSource(micStream), proc = audioCtx.createScriptProcessor(BLOCK, 1, 1);
+  const blockMs = 1000 * BLOCK / audioCtx.sampleRate;
+  const a = always = { src, proc, noise: 0.01, loud: 0, chunks: null, pre: [], silent: 0, ms: 0 };
+  proc.onaudioprocess = e => {
+    if (always !== a) return;
+    const x = new Float32Array(e.inputBuffer.getChannelData(0));
+    if (rec || performance.now() < robotTalkingUntil) { a.chunks = null; a.loud = 0; a.pre = []; return; }
+    let sum = 0; for (const v of x) sum += v * v;
+    const rms = Math.sqrt(sum / x.length), thr = Math.max(0.015, a.noise * 3);
+    if (!a.chunks) {                                    // waiting for speech
+      a.pre.push(x); if (a.pre.length > 3) a.pre.shift();
+      if (rms > thr) { if (++a.loud >= 2) { a.chunks = [...a.pre]; a.silent = 0; a.ms = blockMs * a.chunks.length;
+                                             $("alwaysBtn").classList.add("hearing"); } }
+      else { a.loud = 0; a.noise = 0.95 * a.noise + 0.05 * rms; }   // follow the room's noise
+      return;
+    }
+    a.chunks.push(x); a.ms += blockMs;
+    a.silent = rms > thr ? 0 : a.silent + blockMs;
+    if (a.silent >= END_SILENCE_MS || a.ms >= MAX_TALK_MS) {
+      const chunks = a.chunks, speech = a.ms - a.silent;
+      a.chunks = null; a.loud = 0; a.pre = []; $("alwaysBtn").classList.remove("hearing");
+      if (speech >= MIN_SPEECH_MS) sendHeard(chunks, true);
+    }
+  };
+  src.connect(proc); proc.connect(audioCtx.destination);
+  $("alwaysBtn").classList.add("on"); $("alwaysBtn").textContent = "A Always listening: stop";
+  status("Always listening: say “robot, cutter please” (stop works without “robot”).");
+}
+function stopAlways() {
+  if (!always) return;
+  const a = always; always = null;
+  a.proc.disconnect(); a.src.disconnect();
+  $("alwaysBtn").classList.remove("on", "hearing"); $("alwaysBtn").textContent = "A Always listen";
+  status("Always listening off.");
+}
+
+// ---- Cameras: overhead with the detector's boxes, and the gripper camera ----
+let camConn = null, camsOn = false;
+const camImg = {}, camShown = {};
+function setCams(on) {
+  camsOn = on;
+  document.documentElement.classList.toggle("cams", on);
+  if (on && !camConn) camConn = mqttSubscribe(`ws://${BROKER}:${PORT}`, CAM_TOPICS, onMessage, () => {});
+  if (!on && camConn) { camConn.close(); camConn = null; }
+}
+function drawFrame(topic, canvasId, boxes) {
+  const f = fresh(topic), cv = $(canvasId);
+  cv.classList.toggle("stale", !f);
+  if (!f || !f.jpg || camShown[topic] === f) return;
+  camShown[topic] = f;
+  const img = camImg[topic] || (camImg[topic] = new Image());
+  img.onload = () => {
+    if (cv.width !== img.width) { cv.width = img.width; cv.height = img.height; }
+    const c = cv.getContext("2d");
+    c.drawImage(img, 0, 0);
+    c.lineWidth = Math.max(2, img.width / 200); c.font = `${Math.round(img.width / 28)}px system-ui`;
+    for (const b of boxes || []) {
+      const col = getComputedStyle(document.documentElement).getPropertyValue(`--${b.id}`).trim() || "#fff";
+      c.strokeStyle = c.fillStyle = col;
+      c.strokeRect(b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0);
+      c.fillText(`${TOOL_NAMES[b.id] || b.id} ${Math.round((b.conf || 0) * 100)}%`, b.x0 + 4, Math.max(b.y0 - 6, 20));
+    }
+  };
+  img.src = "data:image/jpeg;base64," + f.jpg;
+}
+function drawCams() {
+  if (!camsOn) return;
+  const det = fresh("vision/detections"), boxes = det?.boxes || [];
+  drawFrame("cam/overhead", "camOver", boxes);
+  drawFrame("cam/gripper", "camGrip", []);
+  $("camOverSub").textContent = !fresh("cam/overhead") ? "no overhead frames (Pi cam_server?)"
+    : !det ? "no detector boxes (vision/mac/detector_node.py?)"
+    : boxes.length ? boxes.map(b => `${TOOL_NAMES[b.id] || b.id} ${Math.round(b.conf * 100)}%`).join(" · ") : "no tools found";
+  const seen = fresh("gripper/seen");
+  $("camGripSub").textContent = !fresh("cam/gripper") ? "no gripper camera frames"
+    : !seen ? "between the jaws: (no gripper/seen)" : `between the jaws: ${seen.tool ? (TOOL_NAMES[seen.tool] || seen.tool) + ` ${Math.round((seen.conf || 0) * 100)}%` : "nothing"}`;
+}
+$("camBtn").onclick = () => setCams(!camsOn);
+if (params.get("cams") === "1") setCams(true);
+setInterval(drawCams, 150);   // ~7 pictures a second is plenty to watch; the rest of the frames are skipped
+
+$("voiceBtn").onclick = () => setVoice(!voiceOn);
+$("micBtn").onclick = () => setMicPaused(!micPaused);
+$("alwaysBtn").onclick = () => always ? stopAlways() : startAlways();
+const talk = $("talk");
+talk.addEventListener("pointerdown", e => { e.preventDefault(); startTalk(); });
+["pointerup", "pointerleave", "pointercancel"].forEach(ev => talk.addEventListener(ev, stopTalk));
+document.querySelectorAll("#voiceRow button[data-i]").forEach(b => b.onclick = () => sendCmd(b.dataset.i, b.dataset.t));
+addEventListener("keydown", e => {
+  if (!voiceOn || e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.code === "Space") { e.preventDefault(); startTalk(); return; }
+  if (e.key.toLowerCase() === "m") { setMicPaused(!micPaused); return; }
+  if (e.key.toLowerCase() === "a") { always ? stopAlways() : startAlways(); return; }
+  if (e.key.toLowerCase() === "v") { setCams(!camsOn); return; }
+  const c = KEY_CMDS[e.key.toLowerCase()];
+  if (c) sendCmd(c[0], c[1]);
+});
+addEventListener("keyup", e => { if (e.code === "Space" && voiceOn) { e.preventDefault(); stopTalk(); } });
+if (params.get("voice") === "1") setVoice(true);   // sound still needs one click before the browser plays it
 
 mqttSubscribe(`ws://${BROKER}:${PORT}`, TOPICS, onMessage, setConn);
 setInterval(() => { render(); drawMat(); }, 250);   // ages and staleness tick even with no messages

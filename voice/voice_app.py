@@ -5,7 +5,7 @@
 - Tap SPACE, speak, tap SPACE again; the words go to ElevenLabs speech-to-text, the
   matcher in intents.py turns them into a command, and it is published on voice/intent.
   No match -> nothing is sent and the laptop says "Sorry, which tool?".
-- Keyboard backup: 1 screwdriver, 2 cutter, 3 tool3, T tidy, S stop, R resume, H home.
+- Keyboard backup: 1 screwdriver, 2 cutter, 3 tool3, T tidy, D dance, S stop, R resume, H home.
 - Every ui/say message is spoken (ElevenLabs, or the laptop's voice when offline).
 
 Key modes:
@@ -41,6 +41,7 @@ KEYS = {
     "s": ("stop", None),
     "r": ("resume", None),
     "h": ("home", None),
+    "d": ("dance", None),
 }
 SORRY = "Sorry, which tool?"
 MIN_SECONDS = 0.3   # shorter recordings are ignored (accidental taps)
@@ -182,7 +183,7 @@ def main():
                                 callback=app.audio_callback)
         stream.start()
 
-    print("Keys: SPACE talk, 1 screwdriver, 2 cutter, 3 tool3, T tidy, S stop, R resume, H home."
+    print("Keys: SPACE talk, 1 screwdriver, 2 cutter, 3 tool3, T tidy, D dance, S stop, R resume, H home."
           if not args.no_keys else "Type a sentence and press Enter to send it through the matcher.")
     print("Ctrl+C quits.")
 

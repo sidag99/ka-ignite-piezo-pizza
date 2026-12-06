@@ -25,6 +25,7 @@ A watchdog restarts the Pico if the main loop stops for 8 s (also after Ctrl-C f
 ## Screen
 Joy-IT SBC-OLED01 V2 (SSD1306, 0x3C): SDA GP4, SCL GP5, VCC 3V3(OUT), GND. Four lines:
 - **Top (big):** the button whose job is running: GO or HOME until the arm has finished (or 3 s if it never starts), RESUME and SELECT for 1.5 s. STOP while this box is stopped. Otherwise the status: the supervisor's `safety/state` (RUN, SLOW, STOP), or `----` when none came for 2.5 s (supervisor not running, so the arm will not move). The box listens only to `safety/display` for this: the supervisor's state plus the arm's busy flag, sent on change and otherwise once a second, so the box's Wi-Fi stays quiet.
+- **Top right, next to the word:** a little animation (about 6 frames a second, one screen write each, so the heartbeat waits at most ~25 ms): a gripper opening and closing its jaws while the arm moves (`arm_busy` in `safety/display`), otherwise a pizza with its pepperoni going round, standing still while safety isn't RUN or SLOW. Hidden behind a 5-letter big word.
 - The selected item (`> CUTTER`).
 - What the last button did (`sent CUTTER`, `sent HOME`, `stop cleared`, `press RESUME`).
 - **Bottom:** always the status: `safety: RUN`, `STOP: button`, `STOP: hand`, `STOP: no signal`, `no supervisor`, or a connection problem (`wifi...`, `no broker`).

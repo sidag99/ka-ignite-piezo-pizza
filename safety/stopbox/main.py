@@ -16,6 +16,8 @@
 # The box listens only to safety/display (state + arm busy, about once a second): little inbound Wi-Fi
 #   traffic, so the 10 Hz heartbeat goes out on time.
 # Then the selected item, what the last button did, and on the bottom always the status line.
+# Top right, a little animation: jaws opening and closing while the arm moves, else a pizza spinning
+#   (still while not RUN/SLOW).
 # Screen: Joy-IT SBC-OLED01 V2 (SSD1306, 128x64, I2C 0x3C): SDA GP4, SCL GP5, VCC 3V3(OUT), GND.
 # Onboard LED: slow blink = no Wi-Fi/broker, solid = ready, fast blink = STOPPED.
 # Save this file ON THE PICO as main.py -> it runs by itself when the Pico gets power.
@@ -99,6 +101,41 @@ def big_text(text, x, y, scale=3):
                 oled.fill_rect(x + px * scale, y + py * scale, scale, scale, 1)
 
 
+# ---- anim start: a little animation top right (x 98-127, y 0-23), free next to a word of up to 4 letters ----
+# Arm moving: a gripper opening and closing its jaws. Otherwise: a spinning pizza, still while not RUN/SLOW.
+import math
+ANIM_X = 98
+ANIM_MS = 160               # ~6 frames a second; each frame is one screen write (~25 ms), the heartbeat waits at most that
+_CX, _CY, _R = 113, 12, 10
+_CRUST = [(round(_CX + _R * math.cos(math.radians(d))), round(_CY + _R * math.sin(math.radians(d))))
+          for d in range(0, 361, 15)]
+_CRUST_IN = [(round(_CX + (_R - 1) * math.cos(math.radians(d))), round(_CY + (_R - 1) * math.sin(math.radians(d))))
+             for d in range(0, 361, 15)]
+_JAW_GAPS = (1, 2, 4, 6, 8, 8, 6, 4, 2, 1)   # half the opening, frame by frame: open slowly, close, squeeze
+
+
+def draw_anim(fb, step, moving, still):
+    fb.fill_rect(ANIM_X, 0, 128 - ANIM_X, 24, 0)
+    if moving:
+        g = _JAW_GAPS[step % len(_JAW_GAPS)]
+        fb.fill_rect(111, 0, 4, 5, 1)                       # wrist
+        fb.fill_rect(_CX - g - 6, 5, 2 * g + 13, 3, 1)      # palm, as wide as the jaws are open
+        fb.fill_rect(_CX - g - 6, 8, 3, 12, 1)              # left jaw
+        fb.fill_rect(_CX + g + 4, 8, 3, 12, 1)              # right jaw
+        fb.fill_rect(_CX - g - 3, 18, 2, 2, 1)              # tips bent inwards
+        fb.fill_rect(_CX + g + 2, 18, 2, 2, 1)
+        return
+    for ring in (_CRUST, _CRUST_IN):                        # crust: two rings
+        for i in range(len(ring) - 1):
+            fb.line(ring[i][0], ring[i][1], ring[i + 1][0], ring[i + 1][1], 1)
+    a = 0 if still else step * 20
+    for k in range(4):                                      # pepperoni going round
+        t = math.radians(a + k * 90)
+        fb.fill_rect(round(_CX + 5 * math.cos(t)) - 1, round(_CY + 5 * math.sin(t)) - 1, 3, 3, 1)
+    fb.fill_rect(_CX - 1, _CY - 1, 2, 2, 1)                 # and one in the middle
+# ---- anim end ----
+
+
 wlan = network.WLAN(network.STA_IF)
 client = None
 rx = b""                    # bytes received from the broker, not yet a whole message
@@ -117,6 +154,8 @@ active_at = 0
 saw_busy = False            # GO/HOME: the arm has started moving since the press
 idle_since = None
 shown = None
+anim_step = 0
+last_anim = 0
 
 
 def safety_word():
@@ -157,10 +196,20 @@ def show():
         big_text(top, 0, 0, 3)              # 5 letters fit at 3x
     else:
         big_text(top, 0, 4, 2)              # RESUME, SELECT at 2x
+    if (len(top) * 24 if len(top) <= 5 else len(top) * 16) <= ANIM_X - 2:
+        draw_anim(oled, anim_step, arm_moving(), anim_still())
     oled.text("> " + CHOICES[sel][0], 0, 28)
     oled.text(note[:16], 0, 42)
     oled.text(shown[1][:16], 0, 56)
     oled.show()
+
+
+def arm_moving():
+    return arm_busy and time.ticks_diff(time.ticks_ms(), arm_at) < MAX_AGE_MS
+
+
+def anim_still():
+    return stopped or safety_word() not in ("RUN", "SLOW")
 
 
 def refresh():
@@ -438,6 +487,12 @@ while True:
             set_conn("no broker")
     update_active()
     refresh()
+
+    # the little animation: a new frame every ANIM_MS while there is something moving to show
+    if oled and (arm_moving() or not anim_still()) and time.ticks_diff(now, last_anim) >= ANIM_MS:
+        last_anim = now
+        anim_step += 1
+        show()
 
     # (re)connect in the background: check every 3 s, never blocks the buttons for long
     if not OFFLINE and client is None and time.ticks_diff(now, last_retry) > 3000:
