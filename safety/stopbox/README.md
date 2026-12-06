@@ -13,7 +13,7 @@ Status details: Buttons, OLED screen, Wi-Fi and broker tested. Runs on its own f
 |---|---|---|
 | STOP | GP15 | `safety/estop {"pressed": true, "ts"}` (stays until RESUME) |
 | RESUME | GP14 | `safety/estop {"pressed": false, "ts"}` |
-| SELECT | GP13 | nothing, screen only: SCREWDRIVER → CUTTER → TOOL 3 → TIDY → DANCE → UPRIGHT → OPEN JAW → CLOSE JAW → SPIN WRIST (the last four are for trying the arm; HOME brings it back) |
+| SELECT | GP13 | nothing, screen only: SCREWDRIVER → CUTTER → PENCIL → LIP BALM → FORCEPS → CLAY BALL → TIDY → DANCE → UPRIGHT → OPEN JAW → CLOSE JAW → SPIN WRIST (the last four are for trying the arm; HOME brings it back) |
 | GO | GP10 (was GP12: faulty, moved Sat 5 Dec) | `voice/intent {"intent": "fetch"/"tidy"/"dance", "tool": ...}`, ignored while STOP |
 | HOME | GP11 | `voice/intent {"intent": "home", "tool": null}` |
 

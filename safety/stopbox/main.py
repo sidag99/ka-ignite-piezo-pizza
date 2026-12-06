@@ -42,7 +42,10 @@ PINS = {"stop": 15, "resume": 14, "select": 13, "go": 10, "home": 11}   # GO mov
 CHOICES = [
     ("SCREWDRIVER", {"intent": "fetch", "tool": "screwdriver"}),
     ("CUTTER",      {"intent": "fetch", "tool": "cutter"}),
-    ("TOOL 3",      {"intent": "fetch", "tool": "tool3"}),
+    ("PENCIL",      {"intent": "fetch", "tool": "pencil"}),
+    ("LIP BALM",    {"intent": "fetch", "tool": "lip_balm"}),
+    ("FORCEPS",     {"intent": "fetch", "tool": "forceps"}),
+    ("CLAY BALL",   {"intent": "fetch", "tool": "clay_ball"}),   # pliers (tool3) retired Sun 6 Dec, as on the dashboard
     ("TIDY",        {"intent": "tidy", "tool": None}),
     ("DANCE",       {"intent": "dance", "tool": None}),
     ("UPRIGHT",     {"intent": "upright", "tool": None}),   # arm straight up and stays there; HOME brings it down
