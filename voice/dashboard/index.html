@@ -532,7 +532,7 @@ async function sayNow(text) {
   try {
     let res;
     try { res = await fetch(`/api/tts?page=${PAGE_ID}&text=` + encodeURIComponent(text)); }
-    catch (e) { return browserVoice(text); }             // no voice server
+    catch (e) { return; }                                // no voice server: stay quiet (a stray old page must not talk)
     if (res.status === 409) return;                      // another page is the speaker: stay quiet
     if (!res.ok) return browserVoice(text);              // ElevenLabs failed (no internet, key, quota)
     const url = URL.createObjectURL(await res.blob());
