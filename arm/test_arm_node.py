@@ -552,3 +552,36 @@ def test_thin_keeps_waypoints_where_one_move_would_bend_off_the_route():
         node.poses[f"_b{i}"] = a
     out = node._thin([0.15, 0.0, 0.08, 0.0] + [0.0] * 4, [("pose", f"_b{i}") for i in range(4)])
     assert len(out) == 4                          # each joint move between them dips more than THIN_TOL_M
+
+
+def test_a_safety_signal_gone_stale_while_planning_is_waited_for_not_refused():
+    # 06:54 Sun: thinning blocked the loop ~1 s, the last RUN was stale at the first move: the fetch failed
+    node, mover, _ = make()
+    orig = node._thinned
+    def slow_thinned(steps):
+        time.sleep(0.4)                       # blocks the loop like the real thinning
+        return orig(steps)
+    node._thinned = slow_thinned
+    async def go():
+        safety(node, "RUN")
+        async def keep_sending():
+            while True:
+                await asyncio.sleep(0.1)
+                safety(node, "RUN")
+        feeder = asyncio.create_task(keep_sending())
+        await node._steps([("pose", "handover")], False)
+        feeder.cancel()
+    asyncio.run(go())
+    assert mover.angles[:7] == POSES["handover"][:7]
+
+
+def test_no_fresh_safety_signal_after_planning_still_refuses():
+    from arm_node import StopMove
+    node, mover, _ = make()
+    async def go():
+        safety(node, "RUN", ts=time.time())
+        node.gate.received_at -= 1.0          # went stale, and no new message comes
+        with pytest.raises(StopMove):
+            await node._steps([("pose", "handover")], False)
+    asyncio.run(go())
+    assert mover.angles[:7] != POSES["handover"][:7]

@@ -77,6 +77,7 @@ JAW_CLOSE_TO = 0.19       # jaw_close (stop box CLOSE JAW): where the gripped ja
                           # (measured Sat 5 Dec 23:30 with the new grips: touch ~0.185, squeezed 0.174)
 SPIN_MARGIN_RAD = 0.05    # wrist_spin turns to this far inside each end of the wrist's range
 WATCH_PERIOD_S = 0.05
+FRESH_GATE_WAIT_S = 1.0   # after planning blocked the loop (06:54 Sun: two forceps fetches refused, "signal lost")
 # arm/joints (for the status screen's 3D arm): positions of these model frames, base to tool point.
 SKELETON = ["base_link", "Joint_01_1", "Joint_02_1", "Joint_03_v1_1", "Joint_04_v1_1", "Joint_05_v1_1",
             "Joint_06_v1_1", "Gripper_Base_v1_1", "tcp"]
@@ -1113,6 +1114,7 @@ class ArmNode:
         through (VIA_TOL_STEPS): the arm flows along a route and settles at its end. Each run of planned
         waypoints is first thinned (_thin) from where it starts."""
         steps = self._thinned(list(steps))     # before anything moves: thinning blocks the loop ~1 s
+        await self._fresh_gate()               # ...so the last safety/state went stale meanwhile: wait for a new one
         for i in range(len(steps)):
             kind, arg = steps[i]
             nxt = steps[i + 1][0] if i + 1 < len(steps) else None
@@ -1120,6 +1122,14 @@ class ArmNode:
                    and ((kind in ("pose", "slow_pose") and nxt in ("pose", "slow_pose"))
                         or (kind == "approach" and nxt == "approach")))
             await self._step(kind, arg, slow_asked, via=via)
+
+    async def _fresh_gate(self, timeout_s: float = FRESH_GATE_WAIT_S) -> None:
+        """Wait (still) up to timeout_s for a fresh RUN/SLOW. After a computation that blocked the loop, the
+        messages queued meanwhile are stale (they count as STOP) and the next one, 100 ms on, is fresh. The
+        gate is not loosened: the moves that follow still check it themselves and refuse if it stays closed."""
+        end = self.clock() + timeout_s
+        while not self.gate.allows(self.clock()) and self.clock() < end:
+            await asyncio.sleep(WATCH_PERIOD_S)
 
     def _thinned(self, steps: list[tuple[str, object]]) -> list[tuple[str, object]]:
         """Each run of planned waypoints of one kind, thinned from the pose before it (from where the arm is,
