@@ -56,7 +56,7 @@ ARM_ID = "5B61034636"
 ARM_MOTORS = (1, 2, 3, 4, 5, 6, 7)  # 8 is the gripper
 SAFETY_MAX_AGE_S = 0.3
 SLOW_FACTOR = 0.3  # SLOW = at most 30% speed
-NORMAL_SPEED = 975  # servo steps/s (650 until Sun 6 Dec 08:40, user: try 1.5x; 300 until Sun 6 Dec 04:45, 400 until 06:15, 500 until 07:10: too slow)
+NORMAL_SPEED = 450  # servo steps/s (975 until Sun 6 Dec 09:45, user: KD's slow-down; 650 until Sun 6 Dec 08:40, user: try 1.5x; 300 until Sun 6 Dec 04:45, 400 until 06:15, 500 until 07:10: too slow)
 VIA_TOL_HIGH_STEPS = 160   # high up (both ends above THIN_LOW_Z_M): the next goal goes out before the servo
                            # brakes (650 steps/s at accel 10-12 needs ~150-210 steps): one flowing move, no dip
 VIA_TOL_STEPS = 60  # a waypoint on the way (not the end of a route) counts as passed this close (~5 deg per
@@ -66,7 +66,7 @@ SETTLE_S = 0.25
 IK_MARGIN_RAD = 0.0   # see StationMover.connect: nearest solution to the seed wins (3 deg was not enough: rest sits 2-3 deg from three limits)
 MIN_SYNC_SPEED = 20       # servo steps/s: the floor for a motor that barely moves (0 would mean full speed)
 HEAVY_MOTORS = (2, 3)     # shoulder and elbow: they shake the whole arm, so they keep the old (pre-1.5x) speed
-HEAVY_SPEED_RATIO = 650 / 975   # user, Sun 6 Dec 08:50: "m2 and m3 can stay at the old speed while others can be faster".
+HEAVY_MAX_SPEED = 650     # (a ratio 650/975 until 09:45, when NORMAL_SPEED went to 450) user, Sun 6 Dec 08:50: "m2 and m3 can stay at the old speed while others can be faster".
                                 # A synced move slows as a whole until m2/m3 turn no faster than this share of the asked
                                 # speed (slowing only them would make them arrive late and bend the path, 06:22)
 # Every move gives each motor its own speed and acceleration, in proportion to how far it turns, so all arrive
@@ -232,11 +232,11 @@ DANCE_KEYS: list[tuple[float, dict[int, float], float | None]] = (
 
 def synced_speeds(speed: int, shares: dict[int, float]) -> dict[int, int]:
     """Each motor's speed for a synced move: its share of the move's speed, where the move's speed is the asked one
-    lowered just enough that the shoulder and elbow (HEAVY_MOTORS) turn no faster than HEAVY_SPEED_RATIO of it."""
+    lowered just enough that the shoulder and elbow (HEAVY_MOTORS) turn no faster than HEAVY_MAX_SPEED."""
     move = float(speed)
     for m in HEAVY_MOTORS:
         if shares.get(m, 0) > 0:
-            move = min(move, speed * HEAVY_SPEED_RATIO / shares[m])
+            move = min(move, HEAVY_MAX_SPEED / shares[m])
     return {m: max(MIN_SYNC_SPEED, round(move * k)) for m, k in shares.items()}
 
 class SafetyGate:
@@ -580,7 +580,7 @@ class StationMover:
             self._goals = {m: self.svc.mapper.angle_to_steps(m - 1, a, bus.motor(m)) for m, a in self._to_servo(angles).items()}
             *setup, goal = drive_commands(self.serial, self._goals, speed, accel)
             setup[1] = sync_write(self.serial, R.ADDR_GOAL_SPEED,      # one speed for all, m2/m3 at the old share
-                                  [(m, max(1, round(speed * (HEAVY_SPEED_RATIO if m in HEAVY_MOTORS else 1.0))).to_bytes(2, "little"))
+                                  [(m, max(1, round(min(speed, HEAVY_MAX_SPEED) if m in HEAVY_MOTORS else speed)).to_bytes(2, "little"))
                                    for m in self._goals])
             await self.svc._send(setup)
             await self.svc._send([goal])
@@ -1452,7 +1452,10 @@ class ArmNode:
             goals = {8: self.mover.gripper_angle(arg)}
         # the dance stays high above the table (from upright); the rest pose lies on the table by design (its jaw
         # tips read -0.1 to -0.5 mm there: home failed 4 times on that, Sun 6 Dec 05:57)
-        guard = not kind.startswith("dance") and arg not in ("rest", "home")
+        # the home route: the rest spot lies beside the mat, nothing to grab there, so a tip below the table is
+        # logged, not a fail (KD's note, user Sun 6 Dec 09:45; failed homes landed at -6 to -13 mm)
+        home_route = self.action == "home" or (isinstance(arg, str) and (arg.startswith("_xr") or arg == "_home_up"))
+        guard = not kind.startswith("dance") and arg not in ("rest", "home") and not home_route
         via_tol = VIA_TOL_STEPS
         low = min(self.mover.tcp(self.mover.current())[2], self.mover.tcp(target)[2]) if via else 0.0
         if via and not FLOW and low <= FLOW_HIGH_Z_M:
@@ -1470,6 +1473,10 @@ class ArmNode:
                 raise StopMove(f"{kind} {arg}: would push the jaw tips into the table")
         if status not in ("reached", "stalled", "timeout"):  # timeout: still finishing a long move
             raise StopMove(f"{kind} {arg}: {status}")
+        if home_route and set(goals) & set(ARM_MOTORS):
+            tip = self.mover.tcp(self.mover.current())[2]
+            if tip < TIP_FLOOR_M:
+                print(f"  home route: {arg}: jaw tips {tip * 1000:.1f} mm, below the table (logged, not a fail)", flush=True)
         if kind in ("pose", "slow_pose", "approach") and not via and guard:
             short = self.mover.current()[1] - goals[2]          # > 0: the shoulder leans further forward
             whole = self.mover.current()
