@@ -94,7 +94,8 @@ def test_pick_sequence():
         assert node.result == "ok", node.reason
         moves = [e for e in mover.log if e[0] == "move"]
         # across high (4), open, high, 5 down to above, 3 slowly down, close (stalls), ease off, 8 back up the line
-        assert [sorted(m[1]) for m in moves] == [ARM] * 4 + [[8]] + [ARM] * 9 + [[8], [8]] + [ARM] * 8
+        # ... then the squeeze test and easing off again
+        assert [sorted(m[1]) for m in moves] == [ARM] * 4 + [[8]] + [ARM] * 9 + [[8], [8]] + [ARM] * 8 + [[8], [8]]
         assert {m[2] for m in moves[11:14]} == {int(NORMAL_SPEED * APPROACH_FACTOR)}
         above, down = node.poses["_pick_above"], node.poses["_pick_down"]
         assert above[:2] == pytest.approx([0.15, 0.0]) and down[2] == pytest.approx(MIN_GRIP_Z_M)
@@ -324,13 +325,14 @@ def test_tool_still_seen_between_the_jaws_after_the_lift_is_ok(monkeypatch):
     asyncio.run(go())
 
 
-def test_tool_that_fell_out_on_the_way_up_fails_the_pick(monkeypatch):
+def test_camera_alone_does_not_fail_a_pick_the_jaws_still_hold(monkeypatch):
+    # the squeeze decides: a tool lying just under empty jaws can look as wide as one held, so the camera only logs
     import arm_node
     monkeypatch.setattr(arm_node, "AIM_SETTLE_S", 0.05)
     async def go():
         node, mover = make()
         await run_with_hold_camera(node, mover, pick(), 30)
-        assert node.result == "fail" and "dropped" in node.reason
+        assert node.result == "ok", node.reason
     asyncio.run(go())
 
 
@@ -475,4 +477,30 @@ def test_never_waits_lower_than_3_cm_over_the_mat():
         mover.solve_tcp = lambda xyz, yaw, seed: (None, "out of reach") if xyz[2] > 0.029 else real(xyz, yaw, seed)
         await run(node, pick(z=0.0))
         assert node.result == "fail"                                   # rather than hover lower
+    asyncio.run(go())
+
+
+# ---- squeeze test after the lift ----
+def test_tool_that_fell_on_the_way_up_fails_the_squeeze_test():
+    async def go():
+        node, mover = make()
+        node.on_message("safety/state", json.dumps({"state": "RUN", "ts": time.time()}).encode())
+        node.on_message("arm/cmd", json.dumps(pick()).encode())
+        while node.busy:
+            if getattr(mover, "holding", False) and mover.current()[2] > 0.1:
+                mover.holding = False                       # slipped out on the way up
+            node.on_message("safety/state", json.dumps({"state": "RUN", "ts": time.time()}).encode())
+            await asyncio.sleep(0.01)
+        assert node.result == "fail" and "closed freely" in node.reason
+    asyncio.run(go())
+
+
+def test_squeeze_stopped_by_the_tool_eases_off_and_goes_on():
+    async def go():
+        node, mover = make()
+        await run(node, pick())
+        assert node.result == "ok", node.reason
+        grips = [m[1][8] for m in mover.log if m[0] == "move" and sorted(m[1]) == [8]]
+        assert grips[-2] < grips[-1]                                   # squeezed, then eased off
+        assert mover.gripper_fraction() == pytest.approx(0.25 + GRIP_RELIEVE)
     asyncio.run(go())

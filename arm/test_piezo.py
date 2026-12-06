@@ -108,3 +108,18 @@ def test_delicate_tools_from_limits_json(tmp_path):
     f.write_text(json.dumps({"tools": {"lip_balm": {"stop_on_contact": True}, "cutter": {"limit_pct": 25}}}))
     assert load_delicate_tools(f) == {"lip_balm"}
     assert load_delicate_tools(tmp_path / "missing.json") == set()
+
+
+def test_piezo_firing_on_nothing_is_caught_by_the_squeeze_after_the_lift():
+    # the pad is a fail-safe, not a perfect sensor: a false contact stops the jaws on nothing; the squeeze after
+    # the lift then closes freely and the pick fails instead of reporting a tool it doesn't hold
+    async def go():
+        node, mover = make()
+        task = asyncio.ensure_future(run(node, mover, pick("lip_balm"), contact_after_s=0.25))
+        while not task.done():
+            if getattr(mover, "holding", False):
+                mover.holding = False            # nothing really between the jaws
+            await asyncio.sleep(0.005)
+        await task
+        assert node.result == "fail" and "closed freely" in node.reason
+    asyncio.run(go())

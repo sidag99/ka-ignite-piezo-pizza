@@ -133,6 +133,9 @@ ARM_GAP_PX = 120          # the handle strips at least this far apart (~40 mm at
                           # centred on one handle the pads' outsides stay clear of the other
 HOLD_KEEP_FRAC = 0.6       # after the lift the tool must still look this wide (gripper/aim near_px) as right after the
                           # close, else it fell: held screwdriver 75 px, the same lying 50 mm below the jaws 31-42 px
+SQUEEZE_TEST = 0.06       # after the lift, ask the jaws this much tighter: a tool stops them at once
+SQUEEZE_FREE = 0.035      # closed this much further = nothing between them (it fell), whatever the camera says
+                          # (Sun 6 Dec 03:30: the pliers lay 8 cm under the empty jaws and looked as wide as held)
 HOLD_MIN_REF_PX = 10      # narrower than this right after the close: the camera can't judge it, skip the check
 AIM_ALIVE_S = 2.0         # no gripper/aim for this long = jaw_aim not running: go down where vision said
 LIMITS_FILE = Path(__file__).resolve().parent.parent / "gripper" / "limits.json"
@@ -439,14 +442,23 @@ class FakeMover:
         self._held.clear()
         try:
             await asyncio.wait_for(self._held.wait(), self.move_time_s)
+            if set(angles) == {8} and angles[8] < self.angles[7]:
+                self.holding = True   # a close stopped on contact (piezo): the jaws are on the tool
             return "unknown"  # superseded by hold()
         except asyncio.TimeoutError:
+            was = self.angles[7]
+            if set(angles) == {8} and getattr(self, "holding", False) and angles[8] < was:
+                return "stalled"                              # the tool in the jaws stops a squeeze
             for m, a in angles.items():
                 self.angles[m - 1] = a
             if set(angles) == {8} and angles[8] < self.gripper_angle(GRIP_EMPTY_BELOW):  # a full close
                 if (self.closes.pop(0) if self.closes else "tool") == "tool":
                     self.angles[7] = self.gripper_angle(0.25)
+                    self.holding = True
                     return "stalled"
+                self.holding = False
+            elif set(angles) == {8} and angles[8] > was + self.gripper_angle(0.05):
+                self.holding = False                          # opened well past easing off: let go
             return "reached"
 
     async def set_speed(self, speed: int) -> None:
@@ -1032,9 +1044,23 @@ class ArmNode:
             await self._step("pose", n, slow_asked)
 
     async def _check_held(self) -> None:
-        """Up from a pick: does the gripper camera still see the tool between the jaws as wide as right after the
-        close? A tool that slipped out lies on the mat far below and looks much narrower (Sun 6 Dec 03:00: the
-        cutter fell out on the way up and the pick still said ok). No camera or no reference: trust the jaws."""
+        """Up from a pick: is the tool still in the jaws? (Sun 6 Dec 03:00: the cutter fell out on the way up and
+        the pick still said ok.) First the squeeze: the jaws closing freely further = empty, fail. They stop on
+        something = held, ease off again. Then the gripper camera, as a cross check in the log: is the tool as wide
+        between the jaws as right after the close (a fallen one far below looks narrower; one lying just under
+        the jaws can look as wide, so the squeeze decides)."""
+        before = self.mover.gripper_fraction()
+        factor = DELICATE_CLOSE_FACTOR if self.delicate else 1.0
+        await self._drive({8: self.mover.gripper_angle(max(before - SQUEEZE_TEST, GRIP_SHUT))}, False, factor)
+        after = self.mover.gripper_fraction()
+        if before - after >= SQUEEZE_FREE:
+            self.hold_ref = None
+            raise StopMove(f"dropped: the jaws closed freely from {before:.2f} to {after:.2f} after the lift")
+        await self._drive({8: self.mover.gripper_angle(min(before, GRIP_OPEN))}, False)   # back to as it held it
+        print(f"  holding: the jaws stopped on it ({before:.2f} -> {after:.2f})", flush=True)
+        await self._camera_hold_check()
+
+    async def _camera_hold_check(self) -> None:
         ref, self.hold_ref = self.hold_ref, None
         if ref is None or ref < HOLD_MIN_REF_PX:
             print(f"  hold check skipped (gripper camera after the close: {ref})", flush=True)
@@ -1044,9 +1070,10 @@ class ArmNode:
             print("  hold check skipped (no fresh gripper camera frame)", flush=True)
             return
         if now < HOLD_KEEP_FRAC * ref:
-            raise StopMove(f"dropped: the gripper camera sees the tool {now} px wide after the lift, "
-                           f"{ref} px right after the close")
-        print(f"  holding: the tool is {now} px wide between the jaws ({ref} px after the close)", flush=True)
+            print(f"  camera disagrees: the tool looks {now} px wide after the lift, {ref} px after the close "
+                  "(the jaws stopped on it: going on)", flush=True)
+        else:
+            print(f"  camera agrees: the tool is {now} px wide between the jaws ({ref} px after the close)", flush=True)
 
     async def _fresh_aim(self, arrived: float) -> tuple[bool, float | None]:
         """(seen, offset_px) from a gripper/aim that came at least AIM_SETTLE_S after arriving; (False, None) if
