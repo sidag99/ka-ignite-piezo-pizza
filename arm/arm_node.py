@@ -12,7 +12,8 @@ An action whose positions are not taught yet fails at once without moving.
 pick_at (A11 + A13): the tool's mat position from C (x_mm, y_mm, z_mm, yaw_deg) -> arm frame with
 common/arm_base.json (A7, see measure_base.py) -> IK solves for "above" and "down" with the gripper pointing
 straight down and the jaws across the tool, all before the arm moves (unreachable = fail, nothing moved).
-Then: straight up where it is if low (no stop at upright), jaws open, across high above the tool (TRANSIT_Z_M),
+Then: straight up where it is to CLEAR_Z_M (15 cm; the gripper may tilt up there), across at that height,
+jaws open, down to the top of the straight line above the tool (TRANSIT_Z_M, ~9 cm pointing straight down),
 down the vertical line to APPROACH_M above it, centre the jaws on the tool with the gripper camera (gripper/aim),
 the rest of the way down slowly, close; the jaws stop short on the tool ("stalled") or close fully
 (missed: open, up, down again, one more try, then fail); ease off a little; straight back up the same line; the gripper camera checks the tool is still between the
@@ -96,6 +97,13 @@ LINE_STEP_M = 0.02        # the straight line down and back up is waypoints this
 SAFE_Z_M = 0.055
 LIFT_Z_M = (0.12, 0.10, 0.08, 0.07, 0.06, SAFE_Z_M)   # rise this high, the highest that solves (~58 mm
                                 # is all the arm reaches 22 cm out, Sun 6 Dec 02:19)
+# crossing over the mat (Sun 6 Dec 03:15: going to the hand-over from 90 mm up, the pliers held by one handle
+# dragged on the mat): straight up where it is to CLEAR_Z_M, across at that height in CROSS_STEP_M steps, then
+# down. Straight down the gripper reaches only ~100 mm up, so up there it may tilt (TILTS_RAD).
+CLEAR_Z_M = (0.15, 0.13, 0.12, 0.10)   # the highest that solves all the way across
+CROSS_STEP_M = 0.04
+TILTS_RAD = tuple(math.radians(d) for d in (0, 15, 30, 45, 60))
+FLOOR_Z_M = 0.03          # nothing waits or crosses lower than this over the mat (the straight line onto a tool aside)
 MAX_REACH_M = 0.26        # quick refusal; the IK has the final say (about 0.24 m with the gripper down)
 GRIP_CLOSE_TARGET = 0.0   # close fully: "stalled" on the way = the jaws met the tool
 GRIP_SHUT = 0.174         # a full close with nothing held stops here (new grips, Sat 5 Dec 23:30: 0.174 twice)
@@ -282,6 +290,32 @@ class StationMover:
         angles[7] = seed[7]
         return angles, self.segment_problem(list(seed), angles)
 
+    def solve_high(self, xyz: tuple[float, float, float], jaw_yaw: float, seed: list[float]
+                   ) -> tuple[list[float] | None, str | None]:
+        """Like solve_tcp, but the gripper may tilt (up to MAX_TILT_RAD, towards or away from the base) when it
+        can't point straight down there: straight down it reaches only ~100 mm up, crossing is CLEAR_Z_M."""
+        import numpy as np
+        from elrobot_ik.kinematics.transforms import make_transform, rpy_to_rotation
+        down = np.asarray(rpy_to_rotation(-math.pi / 2, 0.0, jaw_yaw))
+        phi = math.atan2(xyz[1], xyz[0])
+        u = np.array([-math.sin(phi), math.cos(phi), 0.0])          # horizontal, across the reach
+        K = np.array([[0, -u[2], u[1]], [u[2], 0, -u[0]], [-u[1], u[0], 0]])
+        last = "out of reach"
+        for tilt in TILTS_RAD:
+            for sign in ((1.0, -1.0) if tilt else (1.0,)):
+                a = sign * tilt
+                R = np.eye(3) + math.sin(a) * K + (1 - math.cos(a)) * K @ K   # tilt about u
+                res = self.svc.solver.solve_pose(make_transform(R @ down, xyz), list(seed), accept=self.svc._collision_free)
+                if not res.reachable:
+                    continue
+                angles = [float(v) for v in res.angles]
+                angles[7] = seed[7]
+                why = self.segment_problem(list(seed), angles)
+                if why is None:
+                    return angles, None
+                last = why
+        return None, last
+
     def jaw_yaw(self, angles: list[float]) -> float:
         """solve_tcp's jaw_yaw for these angles (the tool frame's x axis in the table plane)."""
         from elrobot_ik.kinematics.transforms import urdf_to_world
@@ -365,6 +399,9 @@ class FakeMover:
 
     def tcp(self, angles: list[float] | None = None) -> list[float]:
         return list((angles if angles is not None else self.angles)[:3])   # solve_tcp's fake angles encode it
+
+    def solve_high(self, xyz, jaw_yaw: float, seed: list[float]):
+        return self.solve_tcp(xyz, jaw_yaw, seed)
 
     def gripper_angle(self, fraction: float) -> float:
         return fraction * 2.2
@@ -541,10 +578,11 @@ class ArmNode:
                 raise StopMove("release: not at the hand-over spot")
             return [("grip", GRIP_OPEN)]
         if action == "go_handover":
-            # up first if low, then straight over to the hand-over spot: the tool never sweeps low
+            # up to CLEAR_Z_M where it is, across that high towards the hand-over spot, then to it
             if self._near("handover"):
                 return [("pose", "handover")]
-            route, _ = self._rise()
+            hx, hy, _ = self.mover.tcp(self.poses["handover"])
+            route, _ = self._high_route((hx, hy), tag="_xh", reach_only=True)
             return route + [("pose", "handover")]
         if action == "pick_from_holder":
             return [("grip", GRIP_OPEN), ("pose", f"above_{tool}"), ("pose", f"in_{tool}"),
@@ -574,6 +612,36 @@ class ArmNode:
         raise StopMove(f"action {action!r} not implemented yet")
 
     # ---- pick_at (A11, A13) and put down at the drop spot (A12) ----
+    def _high_route(self, to_xy: tuple[float, float], start: list[float] | None = None, tag: str = "_x",
+                    reach_only: bool = False) -> tuple[list[tuple[str, object]], list[float]]:
+        """Straight up where the tool point is to the highest CLEAR_Z_M that solves the whole way, then across at
+        that height (waypoints CROSS_STEP_M apart, the gripper tilting where it must) to above to_xy. Nothing held
+        or hanging from the jaws sweeps low over the mat. reach_only: to_xy may be out of reach (the hand-over,
+        ~35 cm out): stop as far across as solves. The steps and the angles they end at; StopMove if none works."""
+        now = list(start) if start is not None else self.mover.current()
+        x, y, z = self.mover.tcp(now)
+        yaw = self._wrist_yaw(now)
+        dx, dy = to_xy[0] - x, to_xy[1] - y
+        n = max(1, math.ceil(math.hypot(dx, dy) / CROSS_STEP_M - 1e-9))
+        problems = []
+        for top in CLEAR_Z_M:
+            ups = [(x, y, h) for h in list(reversed(_line(top, z)))[1:]] if z < top - 1e-6 else []
+            across = [(x + dx * i / n, y + dy * i / n, top) for i in range(1, n + 1)]
+            poses, seed, why = [], now, None
+            for k, p in enumerate(ups + across):
+                angles, why = self.mover.solve_high(p, yaw, seed)
+                if angles is None or why is not None:
+                    break
+                poses.append(angles)
+                seed = angles
+            if why is not None and not (reach_only and len(poses) > len(ups)):
+                problems.append(f"{top * 1000:.0f} mm: {why}")
+                continue
+            names = [f"{tag}{i}" for i in range(len(poses))]
+            self.poses.update(zip(names, poses))
+            return [("pose", nm) for nm in names], (list(poses[-1]) if poses else now)
+        raise StopMove("can't cross over the mat high enough: " + "; ".join(problems))
+
     def _rise(self) -> tuple[list[tuple[str, object]], list[float]]:
         """If the tool point is lower than SAFE_Z_M: straight up where it is (waypoints <= LINE_STEP_M apart,
         gripper pointing down) to the highest of LIFT_Z_M that solves. The steps, and the angles the arm will
@@ -616,6 +684,8 @@ class ArmNode:
         problems = []
         for rise in rises:
             above_z = z_low + rise
+            if above_z < FLOOR_Z_M - 1e-9:      # never wait lower than this over the mat
+                continue
             for yaw in yaws:
                 for top in [t for t in TRANSIT_Z_M if t > above_z + 1e-6] + [above_z]:
                     heights = _line(top, above_z) + _line(above_z, z_low)[1:]
@@ -658,7 +728,7 @@ class ArmNode:
             raise StopMove("pick_at needs x_mm, y_mm, z_mm and yaw_deg")
         xa, ya, za = mat_to_arm(x, y, z, self.base)
         grip_z = min(max(za - GRIP_BELOW_TOP_M, MIN_GRIP_Z_M), MAX_GRIP_Z_M)
-        route, start = self._rise()
+        route, start = self._high_route((xa, ya), tag="_xp")
         self._solve_down("_pick", (xa, ya), grip_z, jaw_yaws(yaw, self.base), start)
         self.delicate = bool(cmd.get("delicate")) or cmd.get("tool") in self.delicate_tools
         high, low = self.lines["_pick"]
@@ -682,11 +752,10 @@ class ArmNode:
         if self.base is None:
             raise StopMove("common/arm_base.json not measured yet (A7)")
         xa, ya, _ = mat_to_arm(self.drop_spot["x_mm"], self.drop_spot["y_mm"], 0.0, self.base)
-        route, start = self._rise()
+        route, start = self._high_route((xa, ya), tag="_xd")
         self._solve_down("_place", (xa, ya), PLACE_Z_M, [0.0, math.pi / 2, -math.pi / 2], start)
         steps = route + self._down_steps("_place") + [("grip", GRIP_OPEN)] + self._up_steps("_place")
-        home = "home" if "home" in self.poses else "rest"
-        return steps + self._home_steps(after=True)
+        return steps + self._home_steps(after=self.poses[self._up_steps("_place")[-1][1]])
 
     def _spin_steps(self) -> list[tuple[str, object]]:
         """The wrist turn (motor 7) to one end of its range, to the other, and back. From home the jaws rest
@@ -706,15 +775,20 @@ class ArmNode:
             steps.append(("pose", name))
         return steps
 
-    def _home_steps(self, after: bool = False) -> list[tuple[str, object]]:
-        """Up first if low, straight across to LIFT_Z_M above the home spot (beside the arm, off the mat), then
-        slowly down: going straight there drags the gripper over the mat. Already at home: just the slow last bit.
-        after: planned before the moves that bring the arm to where home starts (the put-down): those end high."""
+    def _home_steps(self, after: list[float] | None = None) -> list[tuple[str, object]]:
+        """Up to CLEAR_Z_M where it is, across that high to above the home spot (beside the arm, off the mat),
+        then slowly down: going straight there drags the gripper over the mat. Already at home: just the slow
+        last bit. after: the angles the moves planned before this end at (the put-down)."""
         home = "home" if "home" in self.poses else "rest"
-        if self._near(home) and not after:
+        if self._near(home) and after is None:
             return [("slow_pose", home)]
-        route = [] if after else self._rise()[0]
         hx, hy, _ = self.mover.tcp(self.poses[home])
+        try:
+            route, _ = self._high_route((hx, hy), start=after, tag="_xr")
+            return route + [("slow_pose", home)]
+        except StopMove as e:
+            print(f"  home: {e}: the lower way", flush=True)
+        route = [] if after is not None else self._rise()[0]
         for top in LIFT_Z_M:
             angles, why = self.mover.solve_tcp((hx, hy, top), self._wrist_yaw(self.poses[home]), self.poses[home])
             if angles is not None and why is None:

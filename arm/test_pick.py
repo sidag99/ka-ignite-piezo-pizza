@@ -80,7 +80,8 @@ def test_hover_stops_above_with_the_jaws_open():
         await run(node, dict(pick(), action="hover_at"))
         assert node.result == "ok", node.reason
         moves = [e for e in mover.log if e[0] == "move"]
-        assert [sorted(m[1]) for m in moves] == [[8]] + [ARM] * 6   # open, high, down the line to above (no upright)
+        # across at CLEAR_Z_M (4 steps from the start), open, down the line to above (no upright)
+        assert [sorted(m[1]) for m in moves] == [ARM] * 4 + [[8]] + [ARM] * 6
         assert mover.current()[:7] == pytest.approx(node.poses["_pick_above"][:7])
     asyncio.run(go())
 
@@ -92,9 +93,9 @@ def test_pick_sequence():
         await run(node, pick())
         assert node.result == "ok", node.reason
         moves = [e for e in mover.log if e[0] == "move"]
-        # open, high, 5 down to above, 3 slowly down, close (stalls on the tool), ease off, 8 back up the line
-        assert [sorted(m[1]) for m in moves] == [[8]] + [ARM] * 9 + [[8], [8]] + [ARM] * 8
-        assert {m[2] for m in moves[7:10]} == {int(NORMAL_SPEED * APPROACH_FACTOR)}
+        # across high (4), open, high, 5 down to above, 3 slowly down, close (stalls), ease off, 8 back up the line
+        assert [sorted(m[1]) for m in moves] == [ARM] * 4 + [[8]] + [ARM] * 9 + [[8], [8]] + [ARM] * 8
+        assert {m[2] for m in moves[11:14]} == {int(NORMAL_SPEED * APPROACH_FACTOR)}
         above, down = node.poses["_pick_above"], node.poses["_pick_down"]
         assert above[:2] == pytest.approx([0.15, 0.0]) and down[2] == pytest.approx(MIN_GRIP_Z_M)
         assert above[2] - down[2] == pytest.approx(0.05)
@@ -107,7 +108,9 @@ def test_way_down_is_a_vertical_line_from_high_up():
     async def go():
         node, mover = make()
         await run(node, pick())
-        arm_moves = [m[1] for m in mover.log if m[0] == "move" and sorted(m[1]) == ARM]
+        moves = [m for m in mover.log if m[0] == "move"]
+        opened = next(i for i, m in enumerate(moves) if sorted(m[1]) == [8])
+        arm_moves = [m[1] for m in moves[opened:] if sorted(m[1]) == ARM]          # after crossing over
         xs = {round(m[1], 6) for m in arm_moves}
         ys = {round(m[2], 6) for m in arm_moves}
         zs = [m[3] for m in arm_moves]
@@ -184,8 +187,10 @@ def test_place_at_drop_spot():
         await run(node, {"action": "place_in_holder", "tool": "screwdriver"})
         assert node.result == "ok", node.reason
         moves = [e for e in mover.log if e[0] == "move"]
-        # high above the drop spot, 4 down the line to above, 3 slowly down, open, 7 back up, above home, home
-        assert [sorted(m[1]) for m in moves] == [ARM] * 8 + [[8]] + [ARM] * 9
+        # across high, down the line, open, back up, across high to above home, home
+        kinds = [sorted(m[1]) for m in moves]
+        assert kinds.count([8]) == 1 and all(k == ARM for k in kinds if k != [8])
+        assert all(m[1][3] == pytest.approx(0.15) for m in moves[kinds.index([8]) + 9:-1])   # home crossing high
         assert node.poses["_place_down"][:2] == pytest.approx(list(mat_to_arm(150, 50, 0, BASE)[:2]))
     asyncio.run(go())
 
@@ -206,6 +211,7 @@ def test_lower_approach_at_the_edge_of_reach():
         def no_high_hover(xyz, yaw, seed):   # like the real arm 24 cm out: can't hover above 40 mm
             return (None, "out of reach") if xyz[2] > 0.04 else real(xyz, yaw, seed)
         mover.solve_tcp = no_high_hover
+        mover.solve_high = real            # crossing tilts the gripper: that still reaches
         await run(node, pick())
         assert node.result == "ok", node.reason
         assert node.poses["_pick_above"][2] - node.poses["_pick_down"][2] == pytest.approx(0.025)
@@ -273,9 +279,9 @@ def test_pick_from_low_rises_straight_up_then_crosses_high_never_upright():
         assert POSES["upright"][0] not in [m[1] for m in arm]
         rise = [m for m in arm if (m[1], m[2]) == (0.0, -0.15)]
         assert rise and [m[3] for m in rise] == sorted(m[3] for m in rise)        # straight up where it was
-        assert rise[-1][3] >= 0.08
-        first_over = arm[len(rise)]
-        assert [first_over[m] for m in (1, 2, 3)] == pytest.approx([0.15, 0.0, TRANSIT_Z_M[0]])   # across high
+        assert rise[-1][3] == pytest.approx(0.15)
+        over = arm[len(rise):arm.index(next(m for m in arm if (m[1], m[2]) == (0.15, 0.0)))]
+        assert over and all(m[3] == pytest.approx(0.15) for m in over)              # across at 15 cm
     asyncio.run(go())
 
 
@@ -424,4 +430,49 @@ def test_screwdriver_never_looks_for_handles(monkeypatch):
         await run_over(node, mover, pick(), cutter(0.02))
         assert node.result == "ok", node.reason
         assert node.poses["_pick_down"][1] == pytest.approx(0.0)
+    asyncio.run(go())
+
+
+# ---- 15 cm over the mat when crossing; never waiting below 3 cm ----
+def test_hand_over_after_a_pick_crosses_at_15_cm():
+    async def go():
+        node, mover = make()
+        real = mover.solve_tcp
+        mover.solve_high = lambda xyz, yaw, seed: real(xyz, yaw, seed)       # tilted: reaches 15 cm
+        mover.solve_tcp = lambda xyz, yaw, seed: (None, "out of reach") if xyz[2] > 0.09 else real(xyz, yaw, seed)
+        await run(node, pick())                                               # straight down only from 90 mm
+        n = len(mover.log)
+        await run(node, {"action": "go_handover"})
+        assert node.result == "ok", node.reason
+        arm = [m[1] for m in mover.log[n:] if m[0] == "move" and sorted(m[1]) == ARM]
+        assert arm[-1] == {k: v for k, v in zip(range(1, 8), POSES["handover"][:7])}
+        rise = [m for m in arm if abs(m[1] - 0.15) < 1e-9 and abs(m[2]) < 1e-9]
+        assert len(rise) >= 2 and [m[3] for m in rise] == sorted(m[3] for m in rise) and rise[-1][3] == pytest.approx(0.15)
+        assert all(m[3] == pytest.approx(0.15) for m in arm[len(rise):-1])          # across high
+    asyncio.run(go())
+
+
+def test_crossing_lower_only_when_15_cm_does_not_solve():
+    async def go():
+        node, mover = make()
+        real = mover.solve_high
+        mover.solve_high = lambda xyz, yaw, seed: (None, "out of reach") if xyz[2] > 0.125 else real(xyz, yaw, seed)
+        await run(node, pick())
+        assert node.result == "ok", node.reason
+        assert node.poses["_xp0"][2] == pytest.approx(0.12)
+    asyncio.run(go())
+
+
+def test_never_waits_lower_than_3_cm_over_the_mat():
+    async def go():
+        node, mover = make()
+        real = mover.solve_tcp
+        mover.solve_high = lambda xyz, yaw, seed: real(xyz, yaw, seed)
+        mover.solve_tcp = lambda xyz, yaw, seed: (None, "out of reach") if xyz[2] > 0.035 else real(xyz, yaw, seed)
+        await run(node, pick(z=0.0))        # grip at 8 mm: 25 mm above it would be 33 mm, 35 mm above 43 (too high)
+        assert node.result == "ok", node.reason
+        assert node.poses["_pick_above"][2] >= 0.03
+        mover.solve_tcp = lambda xyz, yaw, seed: (None, "out of reach") if xyz[2] > 0.029 else real(xyz, yaw, seed)
+        await run(node, pick(z=0.0))
+        assert node.result == "fail"                                   # rather than hover lower
     asyncio.run(go())

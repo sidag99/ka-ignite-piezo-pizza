@@ -83,9 +83,11 @@ def test_home_moves_to_rest():
         await run_cmd(node, {"action": "home"})
         assert node.result == "ok"
         moves = [e for e in mover.log if e[0] == "move"]
-        # straight across to above the rest spot, then a bit slower down to rest
-        assert [m[2] for m in moves] == [NORMAL_SPEED, int(NORMAL_SPEED * HOME_DOWN_FACTOR)]
-        assert node.poses["_above_home"][:3] == pytest.approx([0.1, 0.1, 0.12])
+        # across at 15 cm to above the rest spot, then a bit slower down to rest
+        speeds = [m[2] for m in moves]
+        assert speeds[-1] == int(NORMAL_SPEED * HOME_DOWN_FACTOR) and set(speeds[:-1]) == {NORMAL_SPEED}
+        assert all(m[1][3] == pytest.approx(0.15) for m in moves[:-1])
+        assert [moves[-2][1][k] for k in (1, 2, 3)] == pytest.approx([0.1, 0.1, 0.15])
         assert moves[-1][1][1] == POSES["rest"][0] and sorted(moves[-1][1]) == [1, 2, 3, 4, 5, 6, 7]
     asyncio.run(go())
 
@@ -200,8 +202,9 @@ def test_run_to_slow_mid_move_slows_down():
         safety(node, "RUN")
         node.on_message("arm/cmd", b'{"action": "go_handover"}')   # (home is slow anyway)
         await asyncio.sleep(0.1)
-        safety(node, "SLOW")
-        await node._task
+        while node.busy:
+            safety(node, "SLOW")
+            await asyncio.sleep(0.05)
         assert ("speed", int(NORMAL_SPEED * SLOW_FACTOR)) in mover.log and node.result == "ok"
     asyncio.run(go())
 
