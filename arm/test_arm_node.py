@@ -21,6 +21,7 @@ class Clock:
 def make(move_time_s=0.2):
     published = []
     mover = FakeMover(move_time_s=move_time_s)
+    mover.angles = [0.0, 0.0, 0.2, 0.0, 0.0, 0.0, 0.0, 0.0]   # the fake's tool point 200 mm up: no rise first
     node = ArmNode(mover, dict(POSES), lambda topic, p: published.append((topic, p)), clock=time.monotonic)
     return node, mover, published
 
@@ -70,33 +71,44 @@ def test_no_move_without_safety():
     async def go():
         node, mover, pub = make()
         await run_cmd(node, {"action": "home"})
-        assert node.result == "fail" and mover.log == []
+        assert node.result == "fail" and not [e for e in mover.log if e[0] != "solve"]
         assert pub[-1][1]["result"] == "fail" and pub[-1][1]["busy"] is False
     asyncio.run(go())
 
 
 def test_home_moves_to_rest():
     async def go():
-        node, mover, _ = make()
+        node, mover, _ = make(move_time_s=0.05)   # both moves inside one fresh safety message
         safety(node, "RUN")
         await run_cmd(node, {"action": "home"})
         assert node.result == "ok"
-        kind, goals, speed = mover.log[0]
-        # no upright taught here: straight to rest, a bit slower
-        assert kind == "move" and sorted(goals) == [1, 2, 3, 4, 5, 6, 7] and speed == int(NORMAL_SPEED * HOME_DOWN_FACTOR)
-        assert goals[1] == POSES["rest"][0]
+        moves = [e for e in mover.log if e[0] == "move"]
+        # straight across to above the rest spot, then a bit slower down to rest
+        assert [m[2] for m in moves] == [NORMAL_SPEED, int(NORMAL_SPEED * HOME_DOWN_FACTOR)]
+        assert node.poses["_above_home"][:3] == pytest.approx([0.1, 0.1, 0.12])
+        assert moves[-1][1][1] == POSES["rest"][0] and sorted(moves[-1][1]) == [1, 2, 3, 4, 5, 6, 7]
     asyncio.run(go())
 
 
-def test_home_goes_up_first_then_slowly_down():
+def test_home_from_low_rises_straight_up_first_never_upright():
     async def go():
-        node, mover, _ = make(move_time_s=0.05)   # both moves inside one fresh safety message
+        node, mover, _ = make(move_time_s=0.02)
         node.poses["upright"] = [0.5] * 8
+        mover.angles = [0.15, 0.0, 0.01, 0.0, 0.0, 0.0, 0.0, 0.0]   # tool point 10 mm up, out over the mat
         safety(node, "RUN")
-        await run_cmd(node, {"action": "home"})
-        moves = [(e[1][1], e[2]) for e in mover.log if e[0] == "move"]
-        assert node.result == "ok"
-        assert moves == [(0.5, NORMAL_SPEED), (POSES["rest"][0], int(NORMAL_SPEED * HOME_DOWN_FACTOR))]
+        while True:
+            safety(node, "RUN")
+            if not node.busy and node.result:
+                break
+            if not node.busy:
+                node.on_message("arm/cmd", b'{"action": "home"}')
+            await asyncio.sleep(0.01)
+        assert node.result == "ok", node.reason
+        moves = [e[1] for e in mover.log if e[0] == "move"]
+        assert 0.5 not in [m[1] for m in moves]                          # never upright
+        rise = [m for m in moves if m[1] == pytest.approx(0.15)]
+        assert len(rise) >= 2 and all(m[2] == 0.0 for m in rise)          # straight up where it was
+        assert [m[3] for m in rise] == sorted(m[3] for m in rise)
     asyncio.run(go())
 
 
@@ -122,7 +134,7 @@ def test_stop_on_the_way_up_holds_and_fails():
         safety(node, "STOP")
         await node._task
         assert ("hold",) in mover.log and node.result == "fail"
-        assert [e[1][1] for e in mover.log if e[0] == "move"] == [0.5]   # never started down
+        assert len([e for e in mover.log if e[0] == "move"]) == 1   # never started down
     asyncio.run(go())
 
 
@@ -175,10 +187,10 @@ def test_slow_and_slow_request():
         node, mover, _ = make()
         safety(node, "SLOW")
         await run_cmd(node, {"action": "home"})
-        assert mover.log[0][2] == int(NORMAL_SPEED * SLOW_FACTOR)
+        assert [e for e in mover.log if e[0] == "move"][0][2] == int(NORMAL_SPEED * SLOW_FACTOR)
         safety(node, "RUN")
         await run_cmd(node, {"action": "home", "speed": "slow"})
-        assert mover.log[-1][2] == int(NORMAL_SPEED * SLOW_FACTOR)
+        assert [e for e in mover.log if e[0] == "move"][-1][2] == int(NORMAL_SPEED * SLOW_FACTOR)
     asyncio.run(go())
 
 

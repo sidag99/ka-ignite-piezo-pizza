@@ -20,6 +20,7 @@ ARM = [1, 2, 3, 4, 5, 6, 7]
 def make(closes=None, base=BASE, drop=DROP):
     mover = FakeMover(move_time_s=0.02)
     mover.closes = list(closes or [])
+    mover.angles = [0.0, 0.0, 0.2, 0.0, 0.0, 0.0, 0.0, 0.0]   # the fake's tool point 200 mm up: no rise first
     node = ArmNode(mover, dict(POSES), lambda *a: None, clock=time.monotonic, base=base, drop_spot=drop)
     return node, mover
 
@@ -79,7 +80,7 @@ def test_hover_stops_above_with_the_jaws_open():
         await run(node, dict(pick(), action="hover_at"))
         assert node.result == "ok", node.reason
         moves = [e for e in mover.log if e[0] == "move"]
-        assert [sorted(m[1]) for m in moves] == [ARM, [8]] + [ARM] * 6   # up, open, high, down the line to above
+        assert [sorted(m[1]) for m in moves] == [[8]] + [ARM] * 6   # open, high, down the line to above (no upright)
         assert mover.current()[:7] == pytest.approx(node.poses["_pick_above"][:7])
     asyncio.run(go())
 
@@ -91,9 +92,9 @@ def test_pick_sequence():
         await run(node, pick())
         assert node.result == "ok", node.reason
         moves = [e for e in mover.log if e[0] == "move"]
-        # up, open, high, 5 down to above, 3 slowly down, close (stalls on the tool), ease off, 8 back up the line
-        assert [sorted(m[1]) for m in moves] == [ARM, [8]] + [ARM] * 9 + [[8], [8]] + [ARM] * 8
-        assert {m[2] for m in moves[8:11]} == {int(NORMAL_SPEED * APPROACH_FACTOR)}
+        # open, high, 5 down to above, 3 slowly down, close (stalls on the tool), ease off, 8 back up the line
+        assert [sorted(m[1]) for m in moves] == [[8]] + [ARM] * 9 + [[8], [8]] + [ARM] * 8
+        assert {m[2] for m in moves[7:10]} == {int(NORMAL_SPEED * APPROACH_FACTOR)}
         above, down = node.poses["_pick_above"], node.poses["_pick_down"]
         assert above[:2] == pytest.approx([0.15, 0.0]) and down[2] == pytest.approx(MIN_GRIP_Z_M)
         assert above[2] - down[2] == pytest.approx(0.05)
@@ -106,7 +107,7 @@ def test_way_down_is_a_vertical_line_from_high_up():
     async def go():
         node, mover = make()
         await run(node, pick())
-        arm_moves = [m[1] for m in mover.log if m[0] == "move" and sorted(m[1]) == ARM][1:]   # after upright
+        arm_moves = [m[1] for m in mover.log if m[0] == "move" and sorted(m[1]) == ARM]
         xs = {round(m[1], 6) for m in arm_moves}
         ys = {round(m[2], 6) for m in arm_moves}
         zs = [m[3] for m in arm_moves]
@@ -183,8 +184,8 @@ def test_place_at_drop_spot():
         await run(node, {"action": "place_in_holder", "tool": "screwdriver"})
         assert node.result == "ok", node.reason
         moves = [e for e in mover.log if e[0] == "move"]
-        # up, high above the drop spot, 4 down the line to above, 3 slowly down, open, 7 back up, upright, home
-        assert [sorted(m[1]) for m in moves] == [ARM] * 9 + [[8]] + [ARM] * 9
+        # high above the drop spot, 4 down the line to above, 3 slowly down, open, 7 back up, above home, home
+        assert [sorted(m[1]) for m in moves] == [ARM] * 8 + [[8]] + [ARM] * 9
         assert node.poses["_place_down"][:2] == pytest.approx(list(mat_to_arm(150, 50, 0, BASE)[:2]))
     asyncio.run(go())
 
@@ -259,4 +260,20 @@ def test_aim_refuses_a_tool_far_from_where_vision_saw_it(monkeypatch):
         await run_with_camera(node, mover, pick(), (0.200, 0.0))
         assert node.result == "fail" and "40 mm" in node.reason
         assert not [m for m in mover.log if m[0] == "move" and m[2] == int(NORMAL_SPEED * APPROACH_FACTOR)]
+    asyncio.run(go())
+
+
+def test_pick_from_low_rises_straight_up_then_crosses_high_never_upright():
+    async def go():
+        node, mover = make()
+        mover.angles = [0.0, -0.15, 0.008, 0.0, 0.0, 0.0, 0.0, 0.0]   # resting beside the arm, jaws on the table
+        await run(node, pick())
+        assert node.result == "ok", node.reason
+        arm = [m[1] for m in mover.log if m[0] == "move" and sorted(m[1]) == ARM]
+        assert POSES["upright"][0] not in [m[1] for m in arm]
+        rise = [m for m in arm if (m[1], m[2]) == (0.0, -0.15)]
+        assert rise and [m[3] for m in rise] == sorted(m[3] for m in rise)        # straight up where it was
+        assert rise[-1][3] >= 0.08
+        first_over = arm[len(rise)]
+        assert [first_over[m] for m in (1, 2, 3)] == pytest.approx([0.15, 0.0, TRANSIT_Z_M[0]])   # across high
     asyncio.run(go())
