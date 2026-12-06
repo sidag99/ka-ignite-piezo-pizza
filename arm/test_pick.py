@@ -209,3 +209,54 @@ def test_lower_approach_at_the_edge_of_reach():
         assert node.result == "ok", node.reason
         assert node.poses["_pick_above"][2] - node.poses["_pick_down"][2] == pytest.approx(0.025)
     asyncio.run(go())
+
+
+# ---- gripper-camera aim at _pick_above ----
+async def run_with_camera(node, mover, cmd, tool_xy, sign=1.0):
+    """Like run(), with a fake jaw_aim: the tool's offset across the jaws (jaw axis = arm x for tool yaw 0)."""
+    node.on_message("safety/state", json.dumps({"state": "RUN", "ts": time.time()}).encode())
+    node.on_message("arm/cmd", json.dumps(cmd).encode())
+    while node.busy:
+        now = mover.current()
+        import arm_node
+        off = sign * (tool_xy[0] - now[0]) * 1000.0 / arm_node.AIM_MM_PER_PX
+        node.on_message("gripper/aim", json.dumps({"offset_px": off, "ts": time.time()}).encode())
+        node.on_message("safety/state", json.dumps({"state": "RUN", "ts": time.time()}).encode())
+        await asyncio.sleep(0.01)
+
+
+def test_aim_moves_the_jaws_over_the_tool_before_going_down(monkeypatch):
+    import arm_node
+    monkeypatch.setattr(arm_node, "AIM_SETTLE_S", 0.05)
+    async def go():
+        node, mover = make()
+        await run_with_camera(node, mover, pick(), (0.168, 0.0))    # vision said 150 mm, tool really at 168
+        assert node.result == "ok", node.reason
+        down = node.poses["_pick_down"]
+        assert down[0] == pytest.approx(0.168, abs=0.004) and down[1] == pytest.approx(0.0)
+        downs = [m[1] for m in mover.log if m[0] == "move" and m[2] == int(NORMAL_SPEED * APPROACH_FACTOR)]
+        assert all(abs(m[1] - down[0]) < 1e-9 for m in downs)         # the slow way down is on the new spot
+        assert mover.current()[2] == pytest.approx(TRANSIT_Z_M[0])   # and back up high
+    asyncio.run(go())
+
+
+def test_aim_that_makes_it_worse_stops_before_going_down(monkeypatch):
+    import arm_node
+    monkeypatch.setattr(arm_node, "AIM_SETTLE_S", 0.05)
+    async def go():
+        node, mover = make()
+        await run_with_camera(node, mover, pick(), (0.160, 0.0), sign=-1.0)
+        assert node.result == "fail" and "aim" in node.reason
+        assert not [m for m in mover.log if m[0] == "move" and m[2] == int(NORMAL_SPEED * APPROACH_FACTOR)]
+    asyncio.run(go())
+
+
+def test_aim_refuses_a_tool_far_from_where_vision_saw_it(monkeypatch):
+    import arm_node
+    monkeypatch.setattr(arm_node, "AIM_SETTLE_S", 0.05)
+    async def go():
+        node, mover = make()
+        await run_with_camera(node, mover, pick(), (0.200, 0.0))
+        assert node.result == "fail" and "40 mm" in node.reason
+        assert not [m for m in mover.log if m[0] == "move" and m[2] == int(NORMAL_SPEED * APPROACH_FACTOR)]
+    asyncio.run(go())

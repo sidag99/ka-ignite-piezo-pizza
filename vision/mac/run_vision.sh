@@ -7,7 +7,7 @@
 #   vision/mac/run_vision.sh status   are they running, last log lines
 #
 # Logs: /tmp/mac-vision-node.log (hands + tools), /tmp/mac-detector.log (tool names),
-# /tmp/mac-handover-hand.log (hand under the tool at the hand-over). Live picture:
+# /tmp/mac-handover-hand.log (hand under the tool at the hand-over), /tmp/mac-jaw-aim.log (gripper/aim). Live picture:
 #   cd vision && .venv-hands/bin/python viewer.py /tmp/vision_view.jpg
 # Needs: the Pi's cam-server running, the broker on this Mac, vision/.venv-hands (MediaPipe) and
 # vision/mac/.venv (YOLO-World + CLIP), both set up as in ALL_ON_MAC.md / README.md.
@@ -24,6 +24,7 @@ stop() {
     pkill -f "vision_node.py --remote" 2>/dev/null
     pkill -f "detector_node.py --host" 2>/dev/null
     pkill -f "handover_hand.py --host" 2>/dev/null
+    pkill -f "jaw_aim.py --host" 2>/dev/null
     return 0
 }
 
@@ -46,6 +47,7 @@ case "${1:-start}" in
         pgrep -fl "vision_node.py --remote" || echo "vision node: NOT running"
         pgrep -fl "detector_node.py --host" || echo "detector: NOT running"
         pgrep -fl "handover_hand.py --host" || echo "hand-over hand: NOT running"
+        pgrep -fl "jaw_aim.py --host" || echo "jaw aim: NOT running"
         echo "--- /tmp/mac-handover-hand.log"; grep -v "^[WEI]0000" /tmp/mac-handover-hand.log 2>/dev/null | tail -n 3
         echo "--- /tmp/mac-vision-node.log"; tail -n 3 /tmp/mac-vision-node.log 2>/dev/null
         echo "--- /tmp/mac-detector.log"; tail -n 3 /tmp/mac-detector.log 2>/dev/null ;;
@@ -61,8 +63,10 @@ case "${1:-start}" in
         # a hand under the tool held out (gripper + overhead + side cameras) -> handover/hand: the orchestrator lets go
         loop "$VISION" /tmp/mac-handover-hand.log \
             "$VISION/.venv-hands/bin/python" -u mac/handover_hand.py --host localhost
+        # where the tool sits between the open jaws (gripper camera) -> gripper/aim: pick_at centres on it
+        loop "$MAC" /tmp/mac-jaw-aim.log "$MAC/.venv/bin/python" -u jaw_aim.py --host localhost
         echo "started: hands + tools (/tmp/mac-vision-node.log), detector (/tmp/mac-detector.log)," \
-             "hand-over hand (/tmp/mac-handover-hand.log)"
+             "hand-over hand (/tmp/mac-handover-hand.log), jaw aim (/tmp/mac-jaw-aim.log)"
         echo "check:   $0 status" ;;
     *)
         echo "usage: $0 [start|stop|status]"; exit 2 ;;

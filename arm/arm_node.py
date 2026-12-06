@@ -98,6 +98,17 @@ PIEZO_MAX_AGE_S = 1.0        # no gripper/piezo for this long = piezo Pico off: 
 PIEZO_IGNORE_S = 0.15        # contact this soon after the close starts = the jaw's own start jerk
 DELICATE_CLOSE_FACTOR = 0.4  # delicate tools close at 40 % speed: less overshoot after the contact
 DELICATE_SQUEEZE = 0.02      # after contact, close this much more (0-1 open), just enough to hold
+# Gripper-camera aim (vision/mac/jaw_aim.py -> gripper/aim): at <name>_above, before the slow way down, move the
+# open jaws across until the tool sits midway between them. Measured Sun 6 Dec 01:47 over the screwdriver at 17 cm:
+# vision's position was ~18 mm off across the jaws there, more than the ~7 mm the 39 mm open jaws leave around a
+# 24 mm handle, so a pad came down on the handle and dragged it away.
+AIM_MM_PER_PX = 0.33      # at the hover height, 17 cm out: moves of +27, -18, +15 mm shifted the tool 73, 54, 48 px
+AIM_OK_PX = 6             # this close to the middle (~4 mm): go down
+AIM_TRIES = 4
+AIM_MAX_M = 0.04          # more than this from where vision said: not the tool, don't go down
+AIM_SETTLE_S = 0.5        # after arriving, only frames from this much later (camera 5 Hz + lag)
+AIM_WAIT_S = 2.0
+AIM_ALIVE_S = 2.0         # no gripper/aim for this long = jaw_aim not running: go down where vision said
 LIMITS_FILE = Path(__file__).resolve().parent.parent / "gripper" / "limits.json"
 PLACE_Z_M = 0.03          # release the tool this high above the mat at the drop spot
 HOME_DOWN_FACTOR = 0.9    # the last bit down to home: 90% of normal speed (was 30%, too slow; Sat 5 Dec)
@@ -402,6 +413,9 @@ class ArmNode:
         self.lines: dict[str, tuple[list[str], list[str]]] = {}   # _pick/_place: waypoint names (high part, slow part)
         self.line_top: dict[str, float] = {}
         self.piezo_seen_at: float | None = None
+        self.aim: dict | None = None          # newest gripper/aim and when it came
+        self.aim_at: float | None = None
+        self.line_at: dict[str, tuple[float, float, float, float, float]] = {}   # name: (x, y, z_low, rise, yaw)
         self.piezo_contact_at: float | None = None
 
     # ---- messages in ----
@@ -414,6 +428,8 @@ class ArmNode:
             self.gate.update(msg if isinstance(msg, dict) else {}, self.clock())
         elif topic == "arm/cmd" and isinstance(msg, dict):
             self.handle_cmd(msg)
+        elif topic == "gripper/aim" and isinstance(msg, dict):
+            self.aim, self.aim_at = msg, self.clock()
         elif topic == "gripper/piezo" and isinstance(msg, dict):
             now = self.clock()
             self.piezo_seen_at = now
@@ -513,7 +529,7 @@ class ArmNode:
         return [], self.mover.current()
 
     def _solve_down(self, name: str, xy: tuple[float, float], z_low: float,
-                    yaws: list[float], start: list[float]) -> None:
+                    yaws: list[float], start: list[float], rises=APPROACH_M) -> None:
         """Solve the way down (gripper pointing down) into self.poses before anything moves: <name>_high as
         high above the spot as the arm reaches (TRANSIT_Z_M), waypoints every LINE_STEP_M straight down to
         <name>_above (APPROACH_M over the grip), more to <name>_down. self.lines[name] = (high part, slow part).
@@ -522,7 +538,7 @@ class ArmNode:
         if dist > MAX_REACH_M:
             raise StopMove(f"{dist * 100:.0f} cm from the arm base: out of reach (about 20 cm)")
         problems = []
-        for rise in APPROACH_M:
+        for rise in rises:
             above_z = z_low + rise
             for yaw in yaws:
                 for top in [t for t in TRANSIT_Z_M if t > above_z + 1e-6] + [above_z]:
@@ -542,6 +558,7 @@ class ArmNode:
                         self.poses.update(zip(names, poses))
                         self.lines[name] = (names[:n_high], names[n_high:])
                         self.line_top[name] = top
+                        self.line_at[name] = (xy[0], xy[1], z_low, rise, yaw)
                         return
                     problems.append(f"{z * 1000:.0f} mm up (from {top * 1000:.0f}), jaws {math.degrees(yaw):.0f} deg: {why}")
         raise StopMove(f"can't reach ({xy[0] * 1000:.0f}, {xy[1] * 1000:.0f}) mm: " + "; ".join(problems[:6]))
@@ -570,10 +587,12 @@ class ArmNode:
         self.delicate = bool(cmd.get("delicate")) or cmd.get("tool") in self.delicate_tools
         high, low = self.lines["_pick"]
         print(f"  pick_at mat ({x:.0f}, {y:.0f}) mm, yaw {yaw:.0f} deg -> arm ({xa * 1000:.0f}, {ya * 1000:.0f}) mm, "
-              f"grip at z {grip_z * 1000:.0f} mm, straight down from {self.line_top['_pick'] * 1000:.0f} mm ({len(high + low)} waypoints)", flush=True)
+              f"grip at z {grip_z * 1000:.0f} mm, jaws {math.degrees(self.line_at['_pick'][4]):.0f} deg, "
+              f"straight down from {self.line_top['_pick'] * 1000:.0f} mm ({len(high + low)} waypoints)", flush=True)
+        steps = route + [("grip", GRIP_OPEN)] + [("pose", n) for n in high] + [("aim", "_pick")]
         if hover:
-            return route + [("grip", GRIP_OPEN)] + [("pose", n) for n in high]
-        return route + [("grip", GRIP_OPEN)] + self._down_steps("_pick") + [("close", "_pick")] + self._up_steps("_pick")
+            return steps
+        return steps + [("descend", "_pick"), ("close", "_pick"), ("ascend", "_pick")]
 
     def _place_steps(self) -> list[tuple[str, object]]:
         """place_in_holder (no holders): put the tool held down at the drop spot, then home."""
@@ -685,6 +704,17 @@ class ArmNode:
         if kind == "close":
             await self._close(arg, slow_asked)
             return
+        if kind == "aim":
+            await self._aim(arg, slow_asked)
+            return
+        if kind == "descend":      # the slow part of the line, as (re)solved by the aim
+            for n in self.lines[arg][1]:
+                await self._step("approach", n, slow_asked)
+            return
+        if kind == "ascend":
+            for kind_, n in self._up_steps(arg):
+                await self._step(kind_, n, slow_asked)
+            return
         base = {"dance_pose": DANCE_SPEED, "dance_climb": DANCE_CLIMB_SPEED}.get(kind, NORMAL_SPEED)
         accel = DANCE_ACCEL if kind.startswith("dance") else ACCEL
         if kind in ("pose", "slow_pose", "approach", "dance_pose", "dance_climb"):
@@ -760,8 +790,54 @@ class ArmNode:
             low = self.lines[name][1]
             for n in reversed([f"{name}_above"] + low[:-1]):     # straight up to _above
                 await self._step("pose", n, slow_asked)
-            for n in low:                                        # and straight down again
+            await self._aim(name, slow_asked)                    # look again: the close may have nudged it
+            for n in self.lines[name][1]:                        # and straight down again
                 await self._step("approach", n, slow_asked)
+
+    async def _fresh_aim(self, arrived: float) -> tuple[bool, float | None]:
+        """(seen, offset_px) from a gripper/aim that came at least AIM_SETTLE_S after arriving; (False, None) if
+        jaw_aim isn't running or nothing fresh comes within AIM_WAIT_S."""
+        if self.aim_at is None or self.clock() - self.aim_at > AIM_ALIVE_S:
+            return False, None
+        deadline = arrived + AIM_SETTLE_S + AIM_WAIT_S
+        while self.clock() < deadline:
+            if self.aim_at is not None and self.aim_at >= arrived + AIM_SETTLE_S:
+                off = self.aim.get("offset_px")
+                return True, (float(off) if isinstance(off, (int, float)) else None)
+            await asyncio.sleep(WATCH_PERIOD_S)
+        return False, None
+
+    async def _aim(self, name: str, slow_asked: bool) -> None:
+        """At <name>_above, jaws open: move across the jaws until the gripper camera sees the tool midway between
+        them, re-solving the straight line down from the new spot. No camera: go down where vision said. A tool
+        that drifts off the middle as the jaws move, or more than AIM_MAX_M away: StopMove, nothing goes down."""
+        x0, y0, z_low, rise, yaw = self.line_at[name]
+        x, y = x0, y0
+        arrived, last = self.clock(), None
+        for _ in range(AIM_TRIES):
+            seen, off = await self._fresh_aim(arrived)
+            if not seen:
+                print("  aim: no gripper camera (jaw_aim): going down where vision said", flush=True)
+                return
+            if off is None:
+                if last is None:
+                    print("  aim: the gripper camera sees no tool between the jaws: going down where vision said", flush=True)
+                    return
+                raise StopMove("aim: lost sight of the tool")
+            if abs(off) <= AIM_OK_PX:
+                break
+            if last is not None and abs(off) > abs(last) + AIM_OK_PX:
+                raise StopMove(f"aim: the tool moved off the jaws' middle ({last:+.0f} -> {off:+.0f} px)")
+            d = off * AIM_MM_PER_PX / 1000.0
+            x, y = x + d * math.cos(yaw), y + d * math.sin(yaw)
+            if math.hypot(x - x0, y - y0) > AIM_MAX_M:
+                raise StopMove(f"aim: the tool is over {AIM_MAX_M * 1000:.0f} mm from where vision saw it")
+            print(f"  aim: tool {off:+.0f} px off the jaws' middle: moving {d * 1000:+.0f} mm across", flush=True)
+            self._solve_down(name, (x, y), z_low, [yaw], self.mover.current(), rises=(rise,))   # the whole line, so the way up is high again
+            await asyncio.sleep(0.15)    # the solves blocked the loop: let the newest safety/state arrive
+            await self._step("pose", f"{name}_above", slow_asked)
+            arrived, last = self.clock(), off
+        print(f"  aim: {off:+.0f} px off the middle after moving ({(x - x0) * 1000:+.0f}, {(y - y0) * 1000:+.0f}) mm: going down", flush=True)
 
 
     async def _close_delicate(self, slow_asked: bool) -> str:
@@ -810,7 +886,7 @@ async def main() -> None:
     print("delicate tools (stop on piezo contact):", ", ".join(sorted(node.delicate_tools)) or "none")
     print("arm base on the mat:", base or "NOT MEASURED (A7): pick_at will fail",
           "| drop spot:", drop or "not measured: place_in_holder will fail")
-    client.on_connect = lambda c, *_: c.subscribe([("safety/state", 0), ("arm/cmd", 1), ("gripper/piezo", 0)])
+    client.on_connect = lambda c, *_: c.subscribe([("safety/state", 0), ("arm/cmd", 1), ("gripper/piezo", 0), ("gripper/aim", 0)])
     client.on_message = lambda c, u, m: loop.call_soon_threadsafe(node.on_message, m.topic, m.payload)
     client.connect(args.host, args.port)
     client.loop_start()
