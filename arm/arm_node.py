@@ -78,6 +78,14 @@ FLOW = False   # pass waypoints on the move (VIA_TOL_*)? Off since Sun 6 Dec 07:
                # the arm ("better to stop and stabilize than moving and missing with jerky movements")
 STILL_S = 0.2        # after each move: every arm motor within settle jitter this long = the arm is still
 STILL_MAX_S = 1.2    # ...but wait no longer than this for it
+# The shoulder (2) and elbow (3) swing the whole arm: they shook it most at each start and stop (Sun 6 Dec 08:20;
+# stiffer servo gains, P 24 / D 8, made it worse). A move that turns either one this far ramps gentler and waits
+# longer for the sway to die. All motors of such a move ramp gentler together, so they still arrive together.
+HEAVY_MOTORS = (2, 3)
+HEAVY_TURN_STEPS = 57      # ~5 deg
+HEAVY_ACCEL = 3            # (ACCEL elsewhere)
+HEAVY_STILL_S = 0.5        # (STILL_S elsewhere)
+HEAVY_STILL_MAX_S = 2.0    # (STILL_MAX_S elsewhere)
 GRIP_OPEN = 0.95  # 1.0 strains the gripper against its end stop
 GRIP_CLOSED_DEFAULT = 0.2  # until B's close_gentle takes over
 JAW_CLOSE_TO = 0.19       # jaw_close (stop box CLOSE JAW): where the gripped jaws just touch, so no straining
@@ -266,6 +274,11 @@ SHOULDER_SETTLE_RAD = math.radians(1.5)
 SHOULDER_FIX_MAX_RAD = math.radians(12)
 
 
+def heavy_turn(dist_steps: dict[int, int]) -> bool:
+    """Does a move turn the shoulder or elbow at least HEAVY_TURN_STEPS? (dist_steps: motor -> steps to go)"""
+    return max((dist_steps.get(m, 0) for m in HEAVY_MOTORS), default=0) >= HEAVY_TURN_STEPS
+
+
 def swing_problem(a: list[float], b: list[float], limit: float | None) -> str | None:
     """Why the move a -> b turns a motor by more than limit (rad), or None (also with no limit)."""
     if limit is None:
@@ -331,6 +344,8 @@ class StationMover:
         far = max(dist.values(), default=0)
         if far <= 0 or len(goals) < 2:
             return cmds
+        if 0 < accel <= ACCEL and heavy_turn(dist):
+            accel = min(accel, HEAVY_ACCEL)
         self._shares = {m: d / far for m, d in dist.items()}
         cmds[1] = sync_write(bus_serial, R.ADDR_GOAL_SPEED,
                              [(m, max(MIN_SYNC_SPEED, round(speed * k)).to_bytes(2, "little")) for m, k in self._shares.items()])
@@ -486,12 +501,13 @@ class StationMover:
                 return
             await asyncio.sleep(0.02)
 
-    async def _wait_still(self) -> None:
+    async def _wait_still(self, heavy: bool = False) -> None:
         """Hold until no arm motor moves more than the settle jitter for STILL_S (at most STILL_MAX_S), so the
-        next move starts from a still arm, not mid-sway."""
+        next move starts from a still arm, not mid-sway. After a heavy move (heavy_turn) longer: HEAVY_STILL_*."""
         from elrobot_ik.service import find_arm
         jitter = getattr(self.svc.settings, "settle_jitter_steps", 2)
-        end = time.monotonic() + STILL_MAX_S
+        still_s = HEAVY_STILL_S if heavy else STILL_S
+        end = time.monotonic() + (HEAVY_STILL_MAX_S if heavy else STILL_MAX_S)
         last, since = None, time.monotonic()
         while time.monotonic() < end:
             arm = find_arm(self.client.buses(), self.serial)
@@ -500,7 +516,7 @@ class StationMover:
             now = arm.steps()[:len(ARM_MOTORS)]
             if last is None or any(abs(a - b) > jitter for a, b in zip(now, last) if a >= 0 and b >= 0):
                 since = time.monotonic()
-            elif time.monotonic() - since >= STILL_S:
+            elif time.monotonic() - since >= still_s:
                 return
             last = now
             await asyncio.sleep(0.02)
@@ -510,6 +526,7 @@ class StationMover:
         bus = self._bus()
         self._goals = goals = {m: self.svc.mapper.angle_to_steps(m - 1, a, bus.motor(m))
                                for m, a in self._to_servo(angles).items()}
+        heavy = heavy_turn({m: abs(g - bus.motor(m).steps) for m, g in goals.items()})
         if not via:
             import dataclasses
             keep = self.svc.settings
@@ -521,7 +538,7 @@ class StationMover:
             finally:
                 self.svc.settings = keep
             if result.status in ("reached", "stalled"):
-                await self._wait_still()     # "reached" comes within 15 steps, often still swinging in
+                await self._wait_still(heavy)   # "reached" comes within 15 steps, often still swinging in
             return result.status
         # on the way: send the goal and return once close (VIA_TOL_STEPS) while still moving; no settle, no nudges
         from elrobot_ik.station.commands import drive_commands

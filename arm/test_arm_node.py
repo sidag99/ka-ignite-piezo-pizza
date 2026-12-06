@@ -640,3 +640,11 @@ def test_home_stops_just_above_the_taught_rest():
     up, rest = mover.tcp(node.poses["_home_up"]), mover.tcp(node.poses["rest"])
     assert up[2] - rest[2] == pytest.approx(arm_node.HOME_LIFT_M)
     assert up[:2] == pytest.approx(rest[:2])
+
+
+def test_heavy_turn_only_for_big_shoulder_or_elbow_moves():
+    from arm_node import heavy_turn, HEAVY_TURN_STEPS
+    assert heavy_turn({2: HEAVY_TURN_STEPS})
+    assert heavy_turn({1: 0, 3: HEAVY_TURN_STEPS + 10})
+    assert not heavy_turn({1: 500, 4: 500, 6: 500, 2: HEAVY_TURN_STEPS - 1, 3: 10})
+    assert not heavy_turn({})
