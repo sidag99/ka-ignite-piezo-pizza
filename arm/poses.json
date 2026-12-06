@@ -53,21 +53,21 @@
       }
     },
     "handover": {
-      "note": "the taught hand-over raised 100 mm (Sun 6 Dec 03:30, user asked): tool point ~(269, -230, 233) mm arm frame, gripper tilted 10 deg from the taught one so it reaches; solved with the shoulder offset model (JOINT_OFFSET_RAD), not taught",
+      "note": "pulled in (Sun 6 Dec 08:10, user asked): same bearing, 220 mm out and 200 mm up instead of 354 mm out. The far one (now handover_far) loaded the shoulder (motor 2) to ~0.74 Nm of gravity, over its 25% overload threshold for 2 s, so it dropped torque ('motor 2 Overload'); this one ~0.36 Nm, about like rest. Solved, not taught.",
       "joints_rad": [
-        -0.6645,
-        0.7363,
-        -0.3352,
-        -1.1811,
-        0.068,
-        0.993,
-        0.0399,
+        -0.6417,
+        -0.1014,
+        0.2291,
+        -1.0478,
+        0.0757,
+        1.7042,
+        -0.0197,
         0.1233
       ],
       "tool_position_m": [
-        0.269,
-        -0.23,
-        0.233
+        0.167,
+        -0.143,
+        0.2
       ]
     },
     "handover_taught": {
@@ -97,6 +97,24 @@
         "y": -0.2307,
         "z": 0.1332
       }
+    },
+    "handover_far": {
+      "note": "the taught hand-over raised 100 mm (Sun 6 Dec 03:30, user asked): tool point ~(269, -230, 233) mm arm frame, gripper tilted 10 deg from the taught one so it reaches; solved with the shoulder offset model (JOINT_OFFSET_RAD), not taught",
+      "joints_rad": [
+        -0.6645,
+        0.7363,
+        -0.3352,
+        -1.1811,
+        0.068,
+        0.993,
+        0.0399,
+        0.1233
+      ],
+      "tool_position_m": [
+        0.269,
+        -0.23,
+        0.233
+      ]
     }
   }
 }
