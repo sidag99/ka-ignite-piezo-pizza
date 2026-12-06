@@ -85,7 +85,8 @@ FLOW = False   # pass waypoints on the move (VIA_TOL_*)? Off since Sun 6 Dec 07:
                # the arm ("better to stop and stabilize than moving and missing with jerky movements")
 FLOW_HIGH = True          # ...but pass planned waypoints high up (KD's note, Sun 6 Dec 09:10): pose to pose only, never
 FLOW_HIGH_Z_M = 0.10      # on the way down, with both ends this high. Lower down it stops and settles as before
-M2_TORQUE_NORMAL = 500    # motor 2 (shoulder) torque limit (reg 0x30, RAM, 0-1000), as all the motors were set
+REACH_TORQUE_MOTORS = (2, 3)   # shoulder and elbow: motor 3 too since Sun 6 Dec 10:45 (user asked)
+M2_TORQUE_NORMAL = 500    # their torque limit (reg 0x30, RAM, 0-1000) in close, as all the motors were set
 M2_TORQUE_BY_REACH = ((0.28, 850), (0.20, 750))   # (tip at least this far from the base axis, m: limit): stretched out
                           # m2 carries the whole arm and overloaded at max reach (user, Sun 6 Dec 10:40). Raised for a
                           # pick_at this far out and while the tip stays out there; back to normal once in close.
@@ -1348,7 +1349,7 @@ class ArmNode:
                 if m2_torque_for(here) < (self.m2_torque or M2_TORQUE_NORMAL):
                     await self._m2_torque(m2_torque_for(here))
             except Exception as e:
-                print(f"  m2 torque: couldn't set it back ({e!r})", flush=True)
+                print(f"  m2/m3 torque: couldn't set it back ({e!r})", flush=True)
             if self.result == "fail" and self.pick_dist is not None:
                 self._log_pick_fail(cmd)
             self.busy = False
@@ -1695,18 +1696,19 @@ class ArmNode:
 
     async def _m2_torque(self, limit: int) -> None:
         if limit != self.m2_torque:
-            await self.mover.set_torque(2, limit)
-            print(f"  m2 torque limit {limit / 10:.0f}%" + (f" (pick {self.pick_dist * 100:.0f} cm out)" if self.pick_dist else ""), flush=True)
+            for m in REACH_TORQUE_MOTORS:
+                await self.mover.set_torque(m, limit)
+            print(f"  m2/m3 torque limit {limit / 10:.0f}%" + (f" (pick {self.pick_dist * 100:.0f} cm out)" if self.pick_dist else ""), flush=True)
             self.m2_torque = limit
 
     def _log_pick_fail(self, cmd: dict) -> None:
         """One line per failed pick_at/hover_at in PICK_FAILS_FILE: how far out, with what m2 torque, and why."""
         row = {"time": time.strftime("%a %H:%M:%S"), "action": self.action, "tool": cmd.get("tool"),
                "dist_cm": round(self.pick_dist * 100, 1), "x_mm": cmd.get("x_mm"), "y_mm": cmd.get("y_mm"),
-               "m2_torque_pct": (self.m2_torque or M2_TORQUE_NORMAL) / 10,
+               "m2_m3_torque_pct": (self.m2_torque or M2_TORQUE_NORMAL) / 10,
                "tilt_deg": round(math.degrees(self.line_tilt.get("_pick", 0.0))), "moved": bool(getattr(self, "moved", False)),
                "reason": self.reason}
-        print(f"  pick fail {row['dist_cm']} cm out, m2 torque {row['m2_torque_pct']:.0f}%: {self.reason}", flush=True)
+        print(f"  pick fail {row['dist_cm']} cm out, m2/m3 torque {row['m2_m3_torque_pct']:.0f}%: {self.reason}", flush=True)
         try:
             with open(PICK_FAILS_FILE, "a") as f:
                 f.write(json.dumps(row) + "\n")
