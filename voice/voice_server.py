@@ -15,7 +15,9 @@ What the page asks of this server (the ElevenLabs key stays here, in .env, never
                        ?wake=1 (always-listening mode): only with the wake word ("robot, ..."), except stop;
                        anything else is ignored quietly ({"ignored": true}).
     POST /api/intent   a button or key: {"intent", "tool"} -> voice/intent (only the contract's values)
-    GET  /api/tts?text=...  ElevenLabs speech as WAV (cached on disk); 503 -> the page uses the browser's voice
+    GET  /api/tts?text=...&page=id  ElevenLabs speech as WAV (cached on disk); 503 -> the page uses the browser's
+                       voice; 409 -> another page is the speaker, so this one stays quiet (one voice, not several)
+    POST /api/speaker  {"page": id}: this page speaks from now on (sent when voice is turned on or used)
 
 Same rule as voice_app.py: AI only turns sound into words; the word lists in intents.py decide the command.
 Run either this or voice_app.py for speaking ui/say, not both on the same speakers (it would talk twice).
@@ -46,6 +48,7 @@ MAX_TTS_CHARS = 300
 
 class Handler(SimpleHTTPRequestHandler):
     client: mqtt.Client = None   # set in main()
+    speaker: str | None = None   # the one page that speaks the robot's lines: the last to turn voice on or use it
 
     def log_message(self, fmt, *args):            # keep the terminal for commands, not every file served
         if self.path.startswith("/api/"):
@@ -98,6 +101,15 @@ class Handler(SimpleHTTPRequestHandler):
                 return self._json(200, {"heard": heard, "intent": None, "tool": None})
             sent = self._publish(result["intent"], result["tool"], heard)
             return self._json(200 if sent else 503, {"heard": heard, **result, "sent": sent})
+        if path == "/api/speaker":                  # a page with voice on claims the speaker: only one talks
+            try:
+                page = str(json.loads(body or b"{}").get("page") or "")[:40]
+            except ValueError:
+                page = ""
+            if page and page != Handler.speaker:
+                Handler.speaker = page
+                print(time.strftime("%H:%M:%S"), "speaker is now page", page, "at", self.address_string(), flush=True)
+            return self._json(200, {"speaker": Handler.speaker})
         if path == "/api/intent":
             try:
                 msg = json.loads(body or b"{}")
@@ -113,9 +125,13 @@ class Handler(SimpleHTTPRequestHandler):
     def do_GET(self):
         url = urlparse(self.path)
         if url.path == "/api/tts":
-            text = (parse_qs(url.query).get("text") or [""])[0].strip()[:MAX_TTS_CHARS]
+            q = parse_qs(url.query)
+            text = (q.get("text") or [""])[0].strip()[:MAX_TTS_CHARS]
             if not text:
                 return self._json(400, {"error": "no text"})
+            page = (q.get("page") or [""])[0]
+            if page and Handler.speaker and page != Handler.speaker:
+                return self._json(409, {"error": "another page is the speaker"})   # that page stays quiet
             try:
                 wav = speech.to_wav(speech.np.frombuffer(speech._tts_pcm(text), dtype=speech.np.int16), speech.TTS_RATE)
             except Exception as e:

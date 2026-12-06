@@ -418,6 +418,12 @@ function setConn(on) {
 // Hold the button or SPACE, speak, let go: the recording goes to the Mac as WAV, the Mac turns it into words
 // (ElevenLabs) and the fixed word lists in intents.py into a command. No AI decides anything here.
 let voiceOn = false, micStream = null, audioCtx = null, rec = null, micPaused = false;
+// One voice: the Mac lets only one page speak, the last one where voice was turned on or used.
+const PAGE_ID = Math.random().toString(36).slice(2, 10);
+function claimSpeaker() {
+  if (voiceOn) fetch("/api/speaker", { method: "POST", headers: { "Content-Type": "application/json" },
+                                      body: JSON.stringify({ page: PAGE_ID }) }).catch(() => {});
+}
 let always = null, robotTalkingUntil = 0;   // always-listening state; the mic is deaf while the robot speaks
 const KEY_CMDS = { "1": ["fetch", "screwdriver"], "2": ["fetch", "cutter"], "3": ["fetch", "tool3"],
                    "4": ["fetch", "pencil"], "5": ["fetch", "lip_balm"], "6": ["fetch", "forceps"],
@@ -431,6 +437,7 @@ function setVoice(on) {
   voiceOn = on;
   document.documentElement.classList.toggle("voice", on);
   if (on) {
+    claimSpeaker();
     audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
     audioCtx.resume();                                   // this click is what lets the page play sound
     if (!navigator.mediaDevices?.getUserMedia)
@@ -457,6 +464,7 @@ function setMicPaused(paused) {
 }
 
 async function startTalk() {
+  claimSpeaker();
   if (!voiceOn || rec || micPaused) return;
   if (!navigator.mediaDevices?.getUserMedia) return status("No microphone here: use the buttons.", true);
   try {
@@ -507,6 +515,7 @@ function wav(chunks, rate) {                             // Float32 chunks -> 16
 }
 
 async function sendCmd(intent, tool) {
+  claimSpeaker();
   try {
     const res = await fetch("/api/intent", { method: "POST", headers: { "Content-Type": "application/json" },
                                              body: JSON.stringify({ intent, tool: tool || null }) });
@@ -521,29 +530,45 @@ function sayQueue(text) { speaking = speaking.then(() => sayNow(text)).catch(() 
 async function sayNow(text) {
   robotTalkingUntil = Infinity;                          // always-listening must not hear the robot itself
   try {
-    const res = await fetch("/api/tts?text=" + encodeURIComponent(text));
-    if (!res.ok) throw new Error("tts " + res.status);
-    const url = URL.createObjectURL(await res.blob()), a = new Audio(url);
-    await new Promise((ok, bad) => { a.onended = ok; a.onerror = bad; a.play().catch(bad); });
+    let res;
+    try { res = await fetch(`/api/tts?page=${PAGE_ID}&text=` + encodeURIComponent(text)); }
+    catch (e) { return browserVoice(text); }             // no voice server
+    if (res.status === 409) return;                      // another page is the speaker: stay quiet
+    if (!res.ok) return browserVoice(text);              // ElevenLabs failed (no internet, key, quota)
+    const url = URL.createObjectURL(await res.blob());
+    try { await playClip(url); }
+    catch (e) {
+      if (e && e.name === "NotAllowedError") {           // the browser wants one click first: keep ElevenLabs
+        status("Click anywhere on the page once so the robot can speak.", true);
+        await new Promise(ok => addEventListener("pointerdown", ok, { once: true }));
+        await playClip(url).catch(() => {});
+      }
+    }
     URL.revokeObjectURL(url);
-  } catch (e) {
-    if (!window.speechSynthesis) return;
-    await new Promise(ok => {
-      const u = new SpeechSynthesisUtterance(text);
-      u.lang = "en-US";                                  // an English voice, not the system default
-      u.voice = speechSynthesis.getVoices().find(v => v.lang === "en-US") ||
-                speechSynthesis.getVoices().find(v => v.lang.startsWith("en")) || null;
-      u.onend = ok; u.onerror = ok; speechSynthesis.speak(u);
-    });
   } finally {
     robotTalkingUntil = performance.now() + 600;       // and a little after: the room's echo
   }
+}
+function playClip(url) {
+  const a = new Audio(url);
+  return new Promise((ok, bad) => { a.onended = ok; a.onerror = bad; a.play().catch(bad); });
+}
+function browserVoice(text) {                            // only when ElevenLabs can't be had
+  if (!window.speechSynthesis) return;
+  return new Promise(ok => {
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = "en-US";                                    // an English voice, not the system default
+    u.voice = speechSynthesis.getVoices().find(v => v.lang === "en-US") ||
+              speechSynthesis.getVoices().find(v => v.lang.startsWith("en")) || null;
+    u.onend = ok; u.onerror = ok; speechSynthesis.speak(u);
+  });
 }
 
 // ---- Always listening: the sound level says when someone starts and stops talking; each sentence goes to
 // the Mac like a held button, with ?wake=1 so it counts only with the word "robot" (stop needs none).
 const BLOCK = 4096, END_SILENCE_MS = 700, MIN_SPEECH_MS = 400;
 async function startAlways() {
+  claimSpeaker();
   if (always || micPaused) return;
   if (!navigator.mediaDevices?.getUserMedia) return status("No microphone here: use the buttons.", true);
   try {
