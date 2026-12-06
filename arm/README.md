@@ -76,6 +76,7 @@ Listens on `arm/cmd`, reports `arm/status` at 10 Hz and when an action ends. It 
 - Publishes `arm/joints` at 10 Hz (9 points, base to tool tip) for the status screen's 3D arm. Display only.
 - Every arm move is checked for collisions and joint limits in the model first.
 - The gripper is driven here: open 0.95; `pick_at` closes fully and stops on the tool, then eases off by 0.05. B's node takes over at the hand-over (`release_on_tug`).
+- **Delicate tools (piezo):** `pick_at` of a tool with `"stop_on_contact": true` in `gripper/limits.json` (pencil, lip_balm), or with `"delicate": true`, closes at 40 % speed and stops the moment `gripper/piezo` says `contact` (ignored in the first 0.15 s), then squeezes only 0.02 more: no stall, no squashing. No `gripper/piezo` (Pico off) = closes until it stalls, as before. Knobs: `PIEZO_IGNORE_S`, `DELICATE_CLOSE_FACTOR`, `DELICATE_SQUEEZE`. Tests: `arm/test_piezo.py`.
 - One action at a time: `arm/cmd` messages that arrive while busy are ignored.
 - Bench testing only: `--allow-goto` also accepts `{"action": "goto", "pose": "<name>"}` (not in the contract; off by default).
 
