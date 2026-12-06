@@ -17,7 +17,7 @@ On the Mac, "Private Wi-Fi address" must be off for `Piezo`, or its address chan
 
 | Topic | Publisher | Rate | Payload |
 |---|---|---|---|
-| `voice/intent` | D | on event | `{"intent": "fetch"/"tidy"/"stop"/"resume"/"home"/"dance"/"upright"/"jaw_open"/"jaw_close"/"wrist_spin", "tool": "screwdriver"/"cutter"/"tool3"/"pencil"/"lip_balm"/"forceps"/null, "text": "heard words", "ts"}` |
+| `voice/intent` | D | on event | `{"intent": "fetch"/"tidy"/"stop"/"resume"/"home"/"dance"/"upright"/"jaw_open"/"jaw_close"/"wrist_spin", "tool": "screwdriver"/"cutter"/"tool3"/"pencil"/"lip_balm"/"forceps"/"clay_ball"/null, "text": "heard words", "ts"}` |
 | `vision/tools` | C (Mac from the switch-over; Pi until then) | 5 Hz | `{"tools": [{"id", "x_mm", "y_mm", "z_mm", "yaw_deg", "conf"}], "ts"}`, only tools on the mat, not in holders |
 | `vision/hand` | C (Mac from the switch-over, `vision/mac/ALL_ON_MAC.md`; Pi until then) | 10 Hz minimum, 19–30 Hz | `{"present": bool, "zone": "work"/"handover"/null, "dist_mm": number/null, "source": "depth"/"thermal"/"both", "ts"}` |
 | `cam/overhead` | C (Pi) | 5 Hz; 30 Hz from the switch-over | `{"jpg": base64 JPEG, "w", "h", "ts"}`: the RealSense colour frame the tools code uses, `ts` = capture time. For the Mac's tool detector (`vision/mac/`). From the switch-over (`vision/mac/ALL_ON_MAC.md`) also `"depth_png"`: depth aligned to colour, 320x240 uint16 mm PNG, base64, 0 = no reading, same capture |
@@ -25,10 +25,10 @@ On the Mac, "Private Wi-Fi address" must be off for `Piezo`, or its address chan
 | `cam/thermal` | C (Pi) | ~4 Hz | `{"c": [768 numbers, °C, 0.1 steps, 24 rows x 32 as the sensor gives them], "ts"}`; corrupt frames are not sent |
 | `cam/info` | C (Pi) | retained, on start + 1 Hz | `{"overhead": {"fx", "fy", "cx", "cy", "w", "h"}, "depth": {"w", "h"}, "ts"}`: RealSense colour intrinsics |
 | `cam/gripper` | C (Pi) | 5 Hz | `{"jpg", "w", "h", "ts"}` as `cam/overhead`, from the gripper (wrist) camera |
-| `vision/detections` | Mac detector (`vision/mac/`) | per overhead frame | `{"frame_ts", "boxes": [{"id": "screwdriver"/"cutter"/"tool3"/"pencil"/"lip_balm"/"forceps", "conf", "x0", "y0", "x1", "y1"}], "ts"}`: boxes in the pixels of the `cam/overhead` frame with that `ts`. Only C's tools code reads it: it measures each tool inside its box and publishes `vision/tools`; boxes older than 1 s count as none |
+| `vision/detections` | Mac detector (`vision/mac/`) | per overhead frame | `{"frame_ts", "boxes": [{"id": "screwdriver"/"cutter"/"tool3"/"pencil"/"lip_balm"/"forceps"/"clay_ball", "conf", "x0", "y0", "x1", "y1"}], "ts"}`: boxes in the pixels of the `cam/overhead` frame with that `ts`. Only C's tools code reads it: it measures each tool inside its box and publishes `vision/tools`; boxes older than 1 s count as none |
 | `handover/hand` | Mac (`vision/mac/handover_hand.py`) | 5 Hz | `{"present": bool, "cameras": ["gripper"/"overhead"/"side"], "ts"}`: a hand right under the tool the arm holds out (gripper camera: any hand in view; overhead and side: a hand inside the hand-over circle). The orchestrator lets go after 0.5 s without a break. Not a safety signal: the supervisor still uses `vision/hand` |
 | `gripper/aim` | Mac (`vision/mac/jaw_aim.py`) | with each `cam/gripper` frame (~5 Hz) | `{"offset_px": float/null, "width_px", "near_px": int, "frame_ts", "ts"}`: with the jaws open (0.95) and the gripper pointing down, how far the tool is from midway between the jaw pads in the gripper picture (> 0: right of it; null: no tool seen). `pick_at` centres the jaws on it at the hover point before going down (~0.33 mm/px there). `near_px`: how many columns just above the pads, between them, are tool; `pick_at` compares it right after the close and after the lift (much narrower = the tool fell) |
-| `gripper/seen` | Mac detector (`vision/mac/`) | 5 Hz | `{"tool": "screwdriver"/"cutter"/"tool3"/"pencil"/"lip_balm"/"forceps"/null, "conf", "ts"}`: what the gripper camera sees between the jaws |
+| `gripper/seen` | Mac detector (`vision/mac/`) | 5 Hz | `{"tool": "screwdriver"/"cutter"/"tool3"/"pencil"/"lip_balm"/"forceps"/"clay_ball"/null, "conf", "ts"}`: what the gripper camera sees between the jaws |
 | `gripper/state` | B | 20 Hz | `{"pos_pct", "load_pct", "holding": bool, "tug": bool, "ts"}` |
 | `gripper/cmd` | E | on event | `{"action": "open"/"close_gentle"/"release_on_tug", "limit_pct": number}` |
 | `gripper/piezo` | B (piezo Pico) | 20 Hz + at once on an event | `{"level": 0-65535, "contact": bool, "touch": bool, "press": bool, "ts"}`: the piezo pad in the fixed jaw. `contact` = light touch (the arm stops closing on it for delicate tools), `press` = firm/long (B lets go on it while armed). Pico clock: use receive time. |
@@ -63,7 +63,7 @@ Send the measured numbers to E; E commits them. The orchestrator reads `drop_spo
 
 ## Tools
 
-Up to 6 items, one of each. No tape since Sat 5 Dec: the Mac's detector (`vision/mac/`) names them from reference photos. The ids stay as they were so voice, gripper and tests keep working.
+Up to 7 items, one of each. No tape since Sat 5 Dec: the Mac's detector (`vision/mac/`) names them from reference photos. The ids stay as they were so voice, gripper and tests keep working.
 
 | ID | Item | Said as |
 |---|---|---|
@@ -73,3 +73,4 @@ Up to 6 items, one of each. No tape since Sat 5 Dec: the Mac's detector (`vision
 | `pencil` | Pencil | pencil |
 | `lip_balm` | Lip balm | lip balm |
 | `forceps` | Forceps | forceps |
+| `clay_ball` | Green modelling-clay ball (fragile: tests the piezo stop; deforms easily) | clay ball, ball |

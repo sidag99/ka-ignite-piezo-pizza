@@ -56,7 +56,7 @@ ARM_ID = "5B61034636"
 ARM_MOTORS = (1, 2, 3, 4, 5, 6, 7)  # 8 is the gripper
 SAFETY_MAX_AGE_S = 0.3
 SLOW_FACTOR = 0.3  # SLOW = at most 30% speed
-NORMAL_SPEED = 300  # servo steps/s
+NORMAL_SPEED = 400  # servo steps/s (300 until Sun 6 Dec 04:45: the hand-over trip took too long)
 ACCEL = 10
 GRIP_OPEN = 0.95  # 1.0 strains the gripper against its end stop
 GRIP_CLOSED_DEFAULT = 0.2  # until B's close_gentle takes over
@@ -985,7 +985,9 @@ class ArmNode:
             goals = {8: float(arg)}
         else:
             goals = {8: self.mover.gripper_angle(arg)}
-        guard = not kind.startswith("dance")      # the dance stays high above the table (from upright)
+        # the dance stays high above the table (from upright); the rest pose lies on the table by design (its jaw
+        # tips read -0.1 to -0.5 mm there: home failed 4 times on that, Sun 6 Dec 05:57)
+        guard = not kind.startswith("dance") and arg not in ("rest", "home")
         status = await self._drive(goals, slow_asked, factor_asked, base, accel, tip_guard=guard)
         if status == "floor":                 # held: the tips were sinking into the table
             await self._tip_above_table(arg, goals, slow_asked)
@@ -1003,7 +1005,7 @@ class ArmNode:
                 left = self.mover.current()[1] - goals[2]
                 print(f"  {arg}: shoulder {math.degrees(short):.1f} deg forward of its goal, corrected to "
                       f"{math.degrees(left):+.1f} deg", flush=True)
-        if kind in ("pose", "slow_pose", "approach"):
+        if kind in ("pose", "slow_pose", "approach") and guard:
             await self._tip_above_table(arg, goals, slow_asked)
 
     async def _tip_above_table(self, arg, goals: dict[int, float], slow_asked: bool) -> None:

@@ -86,14 +86,14 @@ def test_fetch_full_flow():
     run(go())
 
 
-def test_handover_is_slow():
+def test_handover_trip_normal_speed():
     async def go():
         w = World()
         w.safe(); w.see(CUTTER)
         w.msg("voice/intent", intent="fetch", tool="cutter")
         await w.settle(0.3)
         hand = [p for t, p in w.sent if t == "arm/cmd" and p["action"] == "go_handover"]
-        assert hand and hand[0]["speed"] == "slow"
+        assert hand and hand[0]["speed"] == "normal"
     run(go())
 
 

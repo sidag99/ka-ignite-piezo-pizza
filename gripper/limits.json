@@ -34,6 +34,12 @@
     },
     "forceps": {
       "limit_pct": 25
+    },
+    "clay_ball": {
+      "limit_pct": 8,
+      "close_step": 0.008,
+      "hold_squeeze": 0.005,
+      "stop_on_contact": true
     }
   },
   "close_step": 0.02,

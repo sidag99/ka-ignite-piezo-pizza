@@ -41,17 +41,19 @@ import time
 from pathlib import Path
 
 TOOL_NAMES = {"screwdriver": "screwdriver", "cutter": "cutter", "tool3": "pliers",
-              "pencil": "pencil", "lip_balm": "lip balm", "forceps": "forceps"}   # id -> spoken name
+              "pencil": "pencil", "lip_balm": "lip balm", "forceps": "forceps",
+              "clay_ball": "clay ball"}   # id -> spoken name
 SEEN_MAX_AGE_S = 1.0     # vision/tools older than this: we can't see the tool
 SAFETY_MAX_AGE_S = 0.3   # same as the arm (rule A)
 START_TIMEOUT_S = 3.0    # the arm must take a command within this
-STEP_TIMEOUT_S = 30.0    # and finish it within this
-PICK_TIMEOUT_S = 60.0    # pick_at: up, down slowly, close, and one retry (A13) if the jaws miss. Past it, keep waiting
+STEP_TIMEOUT_S = 120.0    # and finish it within this
+PICK_TIMEOUT_S = 120.0   # pick_at: up, down slowly, close, and one retry (A13) if the jaws miss. Past it, keep waiting
                          # while the arm still reports busy with it (arm/status, 10 Hz), up to STEP_MAX_S: a pick
                          # of the cutter took 78 s (two looks for the handles, the aim, the squeeze test) and was
                          # called failed at 60 s while the arm went on and gripped it (Sun 6 Dec 03:49)
-STEP_MAX_S = 180.0       # never wait longer than this for one arm step
-ARM_STATUS_MAX_AGE_S = 1.0   # arm/status older than this: the arm node is gone, stop waiting
+STEP_MAX_S = 300.0       # never wait longer than this for one arm step
+ARM_STATUS_MAX_AGE_S = 3.0   # arm/status older than this: the arm node is gone, stop waiting (its IK solves can
+                             # hold the 10 Hz status up for a second)
 DANCE_TIMEOUT_S = 90.0   # the dance is one long arm step (up to upright, ~12 small moves, back to rest)
 REMIND_S = 20.0          # "please take the cutter" every 20 s
 GIVE_UP_S = 60.0         # nobody took it: put it down (drop spot) or go home holding it
@@ -233,7 +235,7 @@ class Orchestrator:
         await self.arm_step({"action": "pick_at", "tool": tool, **spot, "speed": "normal"},
                             f"I couldn't pick up the {name}.", PICK_TIMEOUT_S)
         self.holding = tool
-        await self.arm_step({"action": "go_handover", "tool": tool, "speed": "slow"},
+        await self.arm_step({"action": "go_handover", "tool": tool, "speed": "normal"},
                             f"I couldn't bring you the {name}.")
         self.publish("gripper/cmd", {"action": "release_on_tug"})
         self.say(f"Here's the {name}. Take it when you're ready.")

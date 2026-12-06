@@ -18,7 +18,7 @@
     --bg: #101317; --panel: #1a1f26; --line: #2a313b; --text: #eef1f5; --muted: #8b95a3;
     --run: #1f9d55; --slow: #e8a317; --stop: #d7263d; --none: #4a525e;
     --screwdriver: #e5484d; --cutter: #3e8ef7; --tool3: #30a46c;
-    --pencil: #f5a524; --lip_balm: #d6409f; --forceps: #8e8ef7;
+    --pencil: #f5a524; --lip_balm: #d6409f; --forceps: #8e8ef7; --clay_ball: #3cb44b;
   }
   * { box-sizing: border-box; margin: 0; }
   html, body { height: 100%; background: var(--bg); color: var(--text);
@@ -99,6 +99,7 @@
   #voice button.tool-pencil { border-color: var(--pencil); }
   #voice button.tool-lip_balm { border-color: var(--lip_balm); }
   #voice button.tool-forceps { border-color: var(--forceps); }
+  #voice button.tool-clay_ball { border-color: var(--clay_ball); }
   #voice button.armtest { color: var(--muted); }
   #camBtn { font: inherit; font-size: 2.2vh; color: var(--text); background: var(--line); border: 1px solid #3a4350;
     border-radius: .8vh; padding: .4vh 1vw; margin-right: 1.2vw; cursor: pointer; }
@@ -142,10 +143,10 @@
           <button id="micBtn" title="Pause the microphone: nothing is recorded until you turn it on again (key M)">M Pause mic</button>
           <button data-i="fetch" data-t="screwdriver" class="tool-screwdriver">1 Screwdriver</button>
           <button data-i="fetch" data-t="cutter" class="tool-cutter">2 Cutter</button>
-          <button data-i="fetch" data-t="tool3" class="tool-tool3">3 Pliers</button>
-          <button data-i="fetch" data-t="pencil" class="tool-pencil">4 Pencil</button>
-          <button data-i="fetch" data-t="lip_balm" class="tool-lip_balm">5 Lip balm</button>
-          <button data-i="fetch" data-t="forceps" class="tool-forceps">6 Forceps</button>
+          <button data-i="fetch" data-t="pencil" class="tool-pencil">3 Pencil</button>
+          <button data-i="fetch" data-t="lip_balm" class="tool-lip_balm">4 Lip balm</button>
+          <button data-i="fetch" data-t="forceps" class="tool-forceps">5 Forceps</button>
+          <button data-i="fetch" data-t="clay_ball" class="tool-clay_ball">6 Clay ball</button>
           <button data-i="tidy">T Tidy</button>
           <button data-i="dance">D Dance</button>
           <button data-i="home">H Home</button>
@@ -216,7 +217,7 @@ const STALE_MS = { "safety/state": 1000, "vision/hand": 1000, "vision/tools": 20
                    "gripper/seen": 1500, "gripper/piezo": 1000, "cam/overhead": 1500, "cam/gripper": 1500,
                    "vision/detections": 1000 };
 const TOOL_NAMES = { screwdriver: "screwdriver", cutter: "cutter", tool3: "pliers",
-                     pencil: "pencil", lip_balm: "lip balm", forceps: "forceps" };
+                     pencil: "pencil", lip_balm: "lip balm", forceps: "forceps", clay_ball: "clay ball" };
 const REASONS = { hand_in_work_zone: "Hand in the work zone", estop: "Stop button pressed",
                   heartbeat_lost: "Lost contact" };
 const ACTIONS = { home: "Going home", pick_from_holder: "Taking a tool from its holder",
@@ -425,8 +426,8 @@ function claimSpeaker() {
                                       body: JSON.stringify({ page: PAGE_ID }) }).catch(() => {});
 }
 let always = null, robotTalkingUntil = 0;   // always-listening state; the mic is deaf while the robot speaks
-const KEY_CMDS = { "1": ["fetch", "screwdriver"], "2": ["fetch", "cutter"], "3": ["fetch", "tool3"],
-                   "4": ["fetch", "pencil"], "5": ["fetch", "lip_balm"], "6": ["fetch", "forceps"],
+const KEY_CMDS = { "1": ["fetch", "screwdriver"], "2": ["fetch", "cutter"], "3": ["fetch", "pencil"],
+                   "4": ["fetch", "lip_balm"], "5": ["fetch", "forceps"], "6": ["fetch", "clay_ball"],
                    t: ["tidy"], d: ["dance"], h: ["home"], s: ["stop"], r: ["resume"],
                    u: ["upright"], o: ["jaw_open"], c: ["jaw_close"], w: ["wrist_spin"] };
 const MIN_TALK_MS = 300, MAX_TALK_MS = 8000;

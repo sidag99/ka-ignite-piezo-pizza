@@ -37,16 +37,23 @@ HERE = Path(__file__).resolve().parent
 REFS = HERE / "refs"                       # refs/overhead/<tool>/*.jpg, refs/gripper/<tool>/*.jpg
 WEIGHTS = HERE / "weights" / "yolov8s-worldv2.pt"
 CLIP_MODEL = "openai/clip-vit-base-patch32"
-TOOL_IDS = ("screwdriver", "cutter", "tool3", "pencil", "lip_balm", "forceps")   # common/topics.md; at most 6
+TOOL_IDS = ("screwdriver", "cutter", "tool3", "pencil", "lip_balm", "forceps", "clay_ball")   # common/topics.md
 EMPTY = "empty"                                 # gripper only: nothing between the jaws
+RETIRED = {"tool3"}     # off the mat since Sun 6 Dec (only the cutter now): its photos stay in refs/ but it is never named
 CLASSES = ["screwdriver", "pliers", "wire cutter", "pencil", "pen", "lip balm", "chapstick", "small tube",
-           "forceps", "tweezers", "scissors", "tool"]   # what YOLO-World looks for; names come from refs/
+           "forceps", "tweezers", "scissors", "ball", "clay ball", "tool"]   # what YOLO-World looks for; names come from refs/
 
 BOX_CONF = 0.04          # low: the forceps score 0.05. Junk boxes are named "empty" by refs/overhead/empty
 MAX_BOX_FRAC = 0.25      # a box over a quarter of the picture is the mat or the table, not a tool
 INSIDE_FRAC = 0.7        # a box this much inside a bigger box is part of that item (a pliers handle), not an item
 NAME_SIM = 0.80          # cosine similarity to the nearest reference photo, below = not one of ours
 CROP_PAD = 0.15          # crop a little past the box so the whole tool is in the reference
+TOP_K = 3                # a name's score: the mean of its TOP_K most similar reference photos (one odd photo
+                         # can't decide; Sun 6 Dec 04:40 the screwdriver was named forceps in 26 of 37 frames)
+CALIB = HERE.parent / "calib.json"           # overhead pixel -> mat mm
+SIZES = REFS / "overhead" / "sizes.json"     # each tool's length on the mat (mm), from ref_sizes.py
+SIZE_SLACK = 0.25        # a length within this fraction of the tool's own costs nothing; beyond it,
+SIZE_PENALTY = 0.25      # the score drops this much per 100 % off (a 125 mm cutter isn't a 160 mm pair of pliers)
 REF_TURNS = tuple(range(0, 360, 45))   # each overhead reference photo is compared at these turns
 STALE_S = 1.0            # skip frames this much later than the quickest seen (clocks aren't synced; as remote.py)
 OVERHEAD_HZ = 5.0       # the Pi sends 30 Hz; tools lie still, so 5 Hz is plenty
@@ -102,6 +109,8 @@ class Namer:
         for cam in ("overhead", "gripper"):
             names, crops = [], []
             for d in sorted((REFS / cam).glob("*")):
+                if d.name in RETIRED:
+                    continue
                 for p in sorted(d.glob("*.jpg")):
                     img = cv2.imread(str(p))
                     if img is None:
@@ -115,20 +124,27 @@ class Namer:
             counts = {n: names.count(n) // k for n in dict.fromkeys(names)}
             print(f"refs {cam}: {counts or 'none yet (teach them)'}")
 
-    def name(self, cam: str, crops: list[np.ndarray]) -> list[tuple[str | None, float]]:
+    def scores(self, cam: str, crops: list[np.ndarray]) -> list[dict[str, float]]:
+        """Per crop: every name's score, the mean of its TOP_K most similar reference photos (any turn)."""
         names, ref = self.refs[cam]
-        if not crops:
-            return []
-        if not names:
-            return [(None, 0.0)] * len(crops)
-        sim = self.embed(crops) @ ref.T                  # crops x refs
+        if not crops or not names:
+            return [{} for _ in crops]
+        sim = (self.embed(crops) @ ref.T).tolist()          # crops x refs
         out = []
         for row in sim:
-            # best similarity per tool name, then the best tool
-            best = {}
-            for n, s in zip(names, row.tolist()):
-                best[n] = max(best.get(n, -1.0), s)
-            n, s = max(best.items(), key=lambda kv: kv[1])
+            per: dict[str, list[float]] = {}
+            for n, s in zip(names, row):
+                per.setdefault(n, []).append(s)
+            out.append({n: float(np.mean(sorted(v, reverse=True)[:TOP_K])) for n, v in per.items()})
+        return out
+
+    def name(self, cam: str, crops: list[np.ndarray]) -> list[tuple[str | None, float]]:
+        out = []
+        for sc in self.scores(cam, crops):
+            if not sc:
+                out.append((None, 0.0))
+                continue
+            n, s = max(sc.items(), key=lambda kv: kv[1])
             out.append((n if s >= NAME_SIM else None, s))
         return out
 
@@ -164,6 +180,66 @@ def parts_dropped(boxes: list) -> list:
     return keep
 
 
+def ink_mask(bgr: np.ndarray) -> np.ndarray:
+    """Not white mat: dark or coloured."""
+    hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
+    m = ((hsv[..., 2] < 120) | (hsv[..., 1] > 70)).astype(np.uint8) * 255
+    return cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+
+
+def length_mm(bgr: np.ndarray, box, H: np.ndarray | None) -> float | None:
+    """The object's long side on the mat (mm): the biggest ink blob inside the box, its rotated rectangle's
+    corners mapped through the overhead calibration. None without a calibration or a blob."""
+    if H is None:
+        return None
+    x0, y0, x1, y1 = (int(round(v)) for v in box[:4])
+    sub = bgr[max(0, y0):y1, max(0, x0):x1]
+    if sub.size == 0:
+        return None
+    cnts, _ = cv2.findContours(ink_mask(sub), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not cnts:
+        return None
+    c = max(cnts, key=cv2.contourArea)
+    if cv2.contourArea(c) < 20:
+        return None
+    pts = cv2.boxPoints(cv2.minAreaRect(c)) + np.array([max(0, x0), max(0, y0)], dtype=np.float32)
+    mm = cv2.perspectiveTransform(pts.reshape(-1, 1, 2).astype(np.float64), H).reshape(-1, 2)
+    sides = [float(np.linalg.norm(mm[i] - mm[(i + 1) % 4])) for i in range(4)]
+    return max(sides)
+
+
+def size_penalty(name: str, length: float | None, sizes: dict) -> float:
+    want = sizes.get(name)
+    if length is None or not want:
+        return 0.0
+    off = abs(length - want) / want
+    return SIZE_PENALTY * max(0.0, off - SIZE_SLACK)
+
+
+def assign(scores: list[dict[str, float]]) -> list[tuple[str | None, float]]:
+    """Give each tool name to at most one box, best pairs first: two look-alikes (pliers, cutter) both
+    nearest to "pliers" no longer lose the cutter; the pliers' box takes "pliers", the other gets its next best.
+    A box most like the empty mat (junk) gets no name."""
+    out: list[tuple[str | None, float]] = [(None, 0.0)] * len(scores)
+    pairs = []
+    for i, sc in enumerate(scores):
+        if not sc:
+            continue
+        best_n, best_s = max(sc.items(), key=lambda kv: kv[1])
+        if best_n == EMPTY:
+            out[i] = (EMPTY, best_s)
+            continue
+        pairs += [(s, i, n) for n, s in sc.items() if n != EMPTY and s >= NAME_SIM]
+    used_box, used_name = set(), set()
+    for s, i, n in sorted(pairs, reverse=True):
+        if i in used_box or n in used_name or out[i][0] == EMPTY:
+            continue
+        out[i] = (n, s)
+        used_box.add(i)
+        used_name.add(n)
+    return out
+
+
 def crop(bgr: np.ndarray, box) -> np.ndarray:
     x0, y0, x1, y1 = box[:4]
     h, w = bgr.shape[:2]
@@ -184,12 +260,19 @@ class Detector:
         t = time.time()
         self.finder = Finder()
         self.namer = Namer()
-        print(f"models loaded on {DEV} in {time.time() - t:.1f} s")
+        self.H = np.array(json.loads(CALIB.read_text())["H"], dtype=float) if CALIB.exists() else None
+        self.sizes = json.loads(SIZES.read_text()) if SIZES.exists() else {}
+        print(f"models loaded on {DEV} in {time.time() - t:.1f} s; lengths: {self.sizes or 'none (ref_sizes.py)'}")
 
     def overhead(self, bgr: np.ndarray) -> list[dict]:
         boxes = parts_dropped(self.finder.boxes(bgr))
-        names = self.namer.name("overhead", [crop(bgr, b) for b in boxes])
-        best: dict[str, dict] = {}                       # one box per tool id (so at most 6): the most similar
+        scores = self.namer.scores("overhead", [crop(bgr, b) for b in boxes])
+        for b, sc in zip(boxes, scores):
+            L = length_mm(bgr, b, self.H)
+            for n in sc:
+                sc[n] -= size_penalty(n, L, self.sizes)
+        names = assign(scores)
+        best: dict[str, dict] = {}                       # one box per tool id: the most similar
         for b, (n, s) in zip(boxes, names):
             if n is None or n == EMPTY:
                 continue

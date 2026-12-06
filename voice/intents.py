@@ -38,9 +38,10 @@ TOOL_WORDS = {
                # common mishearings of "cutter"
                "cut out", "cut her", "cuter", "cutters please", "kutter", "cotter", "cuttor"],
     "tool3": ["pliers", "plier", "player", "players", "needle nose", "needlenose", "tool three", "tool 3"],
-    "pencil": ["pencil", "pencils", "pensil"],
+    "pencil": ["pencil", "pencils", "pensil", "pen", "pens", "biro", "ballpoint"],
     "lip_balm": ["lip balm", "lipbalm", "lip bomb", "lip bam", "lip balms", "chapstick", "chap stick", "lip salve"],
     "forceps": ["forceps", "forcep", "force ups", "forsaps", "tweezers", "tweezer"],
+    "clay_ball": ["clay ball", "clay", "ball", "green ball", "play doh", "playdoh", "clay bowl", "claybal"],
 }
 
 

@@ -41,7 +41,7 @@ from intents import has_wake_word, match
 DASHBOARD = Path(__file__).resolve().parent / "dashboard"
 INTENTS = {"fetch", "tidy", "stop", "resume", "home", "dance",          # common/topics.md, voice/intent
            "upright", "jaw_open", "jaw_close", "wrist_spin"}
-TOOLS = {"screwdriver", "cutter", "tool3", "pencil", "lip_balm", "forceps"}
+TOOLS = {"screwdriver", "cutter", "tool3", "pencil", "lip_balm", "forceps", "clay_ball"}
 MAX_AUDIO_BYTES = 4_000_000     # ~20 s of 48 kHz WAV: more is not a command
 MAX_TTS_CHARS = 300
 
