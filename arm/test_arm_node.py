@@ -431,3 +431,38 @@ def test_release_opens_the_jaws_only_at_the_handover_spot():
         assert len(moves) == 1 and list(moves[0][1]) == [8]                  # the jaws only
         assert mover.gripper_fraction() == pytest.approx(GRIP_OPEN)
     asyncio.run(go())
+
+
+def test_home_from_the_edge_of_reach_rises_as_high_as_it_can():
+    async def go():
+        node, mover, _ = make(move_time_s=0.02)
+        mover.angles = [0.21, 0.0, 0.037, 0.0, 0.0, 0.0, 0.0, 0.0]
+        real = mover.solve_tcp
+        mover.solve_tcp = lambda xyz, yaw, seed: (None, "out of reach") if xyz[0] > 0.2 and xyz[2] > 0.06 else real(xyz, yaw, seed)
+        steps = node._plan({"action": "home"})
+        rise = [node.poses[n] for k, n in steps if n.startswith("_rise")]
+        assert rise and rise[-1][2] == pytest.approx(0.06)
+    asyncio.run(go())
+
+
+def test_shoulder_that_stops_short_forward_gets_one_correction_back():
+    async def go():
+        node, mover, _ = make(move_time_s=0.02)
+        real_move = mover.move
+        sagged = {"n": 0}
+
+        async def sagging_move(angles, speed, accel=10):
+            r = await real_move(angles, speed, accel)
+            if 2 in angles and sagged["n"] == 0:      # the first arm move: the shoulder leans 0.2 rad further
+                sagged["n"] += 1
+                mover.angles[1] += 0.2
+            return r
+        mover.move = sagging_move
+        safety(node, "RUN")
+        node.poses["p"] = [0.3, 0.5, 0.3, 0.3, 0.3, 0.3, 0.3, 0.0]
+        node.allow_goto = True
+        await run_cmd(node, {"action": "goto", "pose": "p"})
+        assert node.result == "ok", node.reason
+        shoulder_goals = [e[1][2] for e in mover.log if e[0] == "move" and 2 in e[1]]
+        assert shoulder_goals == [pytest.approx(0.5), pytest.approx(0.3)]   # goal, then back by the 0.2 it overshot
+    asyncio.run(go())

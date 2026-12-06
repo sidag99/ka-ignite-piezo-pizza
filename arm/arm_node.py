@@ -93,7 +93,8 @@ LINE_STEP_M = 0.02        # the straight line down and back up is waypoints this
 # then slowly down. Offline (real model): rest -> a tool directly dips to 27-40 mm over the mat; this way the
 # tool point stays at the crossing height (58-150 mm) over the mat.
 SAFE_Z_M = 0.055
-LIFT_Z_M = (0.12, 0.10, 0.08)   # the rise beside the arm: as high as it solves
+LIFT_Z_M = (0.12, 0.10, 0.08, 0.07, 0.06, SAFE_Z_M)   # rise this high, the highest that solves (~58 mm
+                                # is all the arm reaches 22 cm out, Sun 6 Dec 02:19)
 MAX_REACH_M = 0.26        # quick refusal; the IK has the final say (about 0.24 m with the gripper down)
 GRIP_CLOSE_TARGET = 0.0   # close fully: "stalled" on the way = the jaws met the tool
 GRIP_SHUT = 0.174         # a full close with nothing held stops here (new grips, Sat 5 Dec 23:30: 0.174 twice)
@@ -187,8 +188,20 @@ class StopMove(Exception):
     """The safety gate closed (or a step could not run): the action fails."""
 
 
+# Measured Sun 6 Dec 02:15-02:29 (ruler on the jaw tips at 5 spots, 13-22 cm out, 13-68 mm up): the tips sat
+# 13-25 mm lower than the model said from the joint readings, more the further out, and the jaws leaned out.
+# One offset explains all five: the shoulder (motor 2) is 6.25 deg further forward than its reading
+# (left over: 1.3 mm rms, worst 2.3 mm; no other single joint fits). The model's angle = reading + offset.
+JOINT_OFFSET_RAD = {2: math.radians(6.25)}
+# The shoulder sometimes stops short of its goal, leaning further forward (11 deg at 14 cm, 4.9 deg at 22 cm;
+# within 1 deg at other spots): one corrective goal, only back (up), never further down.
+SHOULDER_SETTLE_RAD = math.radians(1.5)
+SHOULDER_FIX_MAX_RAD = math.radians(12)
+
+
 class StationMover:
-    """Moves the real arm through Station, reusing the elrobot-ik package (calibration, collisions)."""
+    """Moves the real arm through Station, reusing the elrobot-ik package (calibration, collisions).
+    Angles in and out are the model's (JOINT_OFFSET_RAD applied), as the IK and collision checks use them."""
 
     def __init__(self, svc, client, serial: str):
         self.svc, self.client, self.serial = svc, client, serial
@@ -219,7 +232,14 @@ class StationMover:
         return bus
 
     def current(self) -> list[float]:
-        return self.svc._current_angles(self._bus())
+        q = list(self.svc._current_angles(self._bus()))
+        for m, off in JOINT_OFFSET_RAD.items():
+            q[m - 1] += off
+        return q
+
+    @staticmethod
+    def _to_servo(angles: dict[int, float]) -> dict[int, float]:
+        return {m: a - JOINT_OFFSET_RAD.get(m, 0.0) for m, a in angles.items()}
 
     def points(self) -> list[list[float]]:
         return skeleton_points(self.svc.model, self.current())
@@ -265,7 +285,7 @@ class StationMover:
     def segment_problem(self, start: list[float], target: list[float]) -> str | None:
         """Why the straight joint path start -> target is not allowed (limits, collisions), or None."""
         for i, (a, lim) in enumerate(zip(target, self.svc.mapper.limits)):
-            if not lim.lower <= a <= lim.upper:
+            if not lim.lower <= a - JOINT_OFFSET_RAD.get(i + 1, 0.0) <= lim.upper:
                 return f"motor {i + 1} outside its limits"
         if self.svc.model.collisions(target).any:
             return "collides at the target"
@@ -276,7 +296,7 @@ class StationMover:
 
     async def move(self, angles: dict[int, float], speed: int, accel: int = ACCEL) -> str:
         bus = self._bus()
-        self._goals = {m: self.svc.mapper.angle_to_steps(m - 1, a, bus.motor(m)) for m, a in angles.items()}
+        self._goals = {m: self.svc.mapper.angle_to_steps(m - 1, a, bus.motor(m)) for m, a in self._to_servo(angles).items()}
         async with self.svc._exclusive(self.serial) as ticket:
             result = await self.svc._execute(bus, self._goals, speed, accel, ticket)
         return result.status
@@ -287,7 +307,7 @@ class StationMover:
         from elrobot_ik.station.commands import drive_commands
         async with self.svc._exclusive(self.serial):
             bus = self._bus()
-            self._goals = {m: self.svc.mapper.angle_to_steps(m - 1, a, bus.motor(m)) for m, a in angles.items()}
+            self._goals = {m: self.svc.mapper.angle_to_steps(m - 1, a, bus.motor(m)) for m, a in self._to_servo(angles).items()}
             *setup, goal = drive_commands(self.serial, self._goals, speed, accel)
             await self.svc._send(setup)
             await self.svc._send([goal])
@@ -633,7 +653,9 @@ class ArmNode:
         print(f"  pick_at mat ({x:.0f}, {y:.0f}) mm, yaw {yaw:.0f} deg -> arm ({xa * 1000:.0f}, {ya * 1000:.0f}) mm, "
               f"grip at z {grip_z * 1000:.0f} mm, jaws {math.degrees(self.line_at['_pick'][4]):.0f} deg, "
               f"straight down from {self.line_top['_pick'] * 1000:.0f} mm ({len(high + low)} waypoints)", flush=True)
-        steps = route + [("grip", GRIP_OPEN)] + [("pose", n) for n in high] + [("aim", "_pick")]
+        steps = route + [("grip", GRIP_OPEN)] + [("pose", n) for n in high]
+        if cmd.get("aim", True):            # hover_at "aim": false = stop where asked (measuring the arm itself)
+            steps.append(("aim", "_pick"))
         if hover:
             return steps
         return steps + [("descend", "_pick"), ("close", "_pick"), ("ascend", "_pick")]
@@ -788,6 +810,15 @@ class ArmNode:
         status = await self._drive(goals, slow_asked, factor_asked, base, accel)
         if status not in ("reached", "stalled", "timeout"):  # timeout: still finishing a long move
             raise StopMove(f"{kind} {arg}: {status}")
+        if kind in ("pose", "slow_pose", "approach"):
+            short = self.mover.current()[1] - goals[2]          # > 0: the shoulder leans further forward
+            if short > SHOULDER_SETTLE_RAD:
+                fix = dict(goals)
+                fix[2] = goals[2] - min(short, SHOULDER_FIX_MAX_RAD)   # aim back by what it overshot: only up
+                await self._drive(fix, slow_asked, factor_asked, base, accel)
+                left = self.mover.current()[1] - goals[2]
+                print(f"  {arg}: shoulder {math.degrees(short):.1f} deg forward of its goal, corrected to "
+                      f"{math.degrees(left):+.1f} deg", flush=True)
 
     async def _drive(self, goals: dict[int, float], slow_asked: bool, factor_asked: float = 1.0,
                      base: int = NORMAL_SPEED, accel: int = ACCEL, stop_when=None) -> str:
