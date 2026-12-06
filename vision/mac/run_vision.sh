@@ -6,7 +6,8 @@
 #   vision/mac/run_vision.sh stop     stop both
 #   vision/mac/run_vision.sh status   are they running, last log lines
 #
-# Logs: /tmp/mac-vision-node.log (hands + tools), /tmp/mac-detector.log (tool names). Live picture:
+# Logs: /tmp/mac-vision-node.log (hands + tools), /tmp/mac-detector.log (tool names),
+# /tmp/mac-handover-hand.log (hand under the tool at the hand-over). Live picture:
 #   cd vision && .venv-hands/bin/python viewer.py /tmp/vision_view.jpg
 # Needs: the Pi's cam-server running, the broker on this Mac, vision/.venv-hands (MediaPipe) and
 # vision/mac/.venv (YOLO-World + CLIP), both set up as in ALL_ON_MAC.md / README.md.
@@ -22,6 +23,7 @@ stop() {
     fi
     pkill -f "vision_node.py --remote" 2>/dev/null
     pkill -f "detector_node.py --host" 2>/dev/null
+    pkill -f "handover_hand.py --host" 2>/dev/null
     return 0
 }
 
@@ -43,6 +45,8 @@ case "${1:-start}" in
     status)
         pgrep -fl "vision_node.py --remote" || echo "vision node: NOT running"
         pgrep -fl "detector_node.py --host" || echo "detector: NOT running"
+        pgrep -fl "handover_hand.py --host" || echo "hand-over hand: NOT running"
+        echo "--- /tmp/mac-handover-hand.log"; grep -v "^[WEI]0000" /tmp/mac-handover-hand.log 2>/dev/null | tail -n 3
         echo "--- /tmp/mac-vision-node.log"; tail -n 3 /tmp/mac-vision-node.log 2>/dev/null
         echo "--- /tmp/mac-detector.log"; tail -n 3 /tmp/mac-detector.log 2>/dev/null ;;
     start)
@@ -54,7 +58,11 @@ case "${1:-start}" in
         # Hugging Face can fail (venue Wi-Fi, no internet) and the detector exits before it loads anything.
         loop "$MAC" /tmp/mac-detector.log env HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 \
             "$MAC/.venv/bin/python" -u detector_node.py --host localhost
-        echo "started: hands + tools (/tmp/mac-vision-node.log), detector (/tmp/mac-detector.log)"
+        # a hand under the tool held out (gripper + overhead + side cameras) -> handover/hand: the orchestrator lets go
+        loop "$VISION" /tmp/mac-handover-hand.log \
+            "$VISION/.venv-hands/bin/python" -u mac/handover_hand.py --host localhost
+        echo "started: hands + tools (/tmp/mac-vision-node.log), detector (/tmp/mac-detector.log)," \
+             "hand-over hand (/tmp/mac-handover-hand.log)"
         echo "check:   $0 status" ;;
     *)
         echo "usage: $0 [start|stop|status]"; exit 2 ;;

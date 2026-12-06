@@ -8,7 +8,9 @@ fetch <tool>:
     1. find the tool in vision/tools (seen in the last second), else say "I can't see the cutter"
     2. arm/cmd pick_at the tool's x/y/z/yaw (mat millimetres, as C reports them)
     3. arm/cmd go_handover, slow
-    4. gripper/cmd release_on_tug, then wait for gripper/state holding=false
+    4. gripper/cmd release_on_tug, then wait for gripper/state holding=false, or for a hand under the tool:
+       handover/hand present (gripper, overhead or side camera, vision/mac/handover_hand.py) for HAND_RELEASE_S
+       -> arm/cmd go_handover with "release": true (the arm opens its jaws, only at the hand-over pose)
     5. ui/say "Here you go", arm/cmd home
     Starts only if B's gripper/state is coming in (else nobody could take the tool; --no-gripper skips this).
     If nobody takes it, it reminds every 20 s; after 60 s it puts the tool at the drop spot (if set) or goes
@@ -49,6 +51,8 @@ DANCE_TIMEOUT_S = 90.0   # the dance is one long arm step (up to upright, ~12 sm
 REMIND_S = 20.0          # "please take the cutter" every 20 s
 GIVE_UP_S = 60.0         # nobody took it: put it down (drop spot) or go home holding it
 GRIPPER_MAX_AGE_S = 1.0  # gripper/state older than this: the gripper isn't there
+HAND_RELEASE_S = 0.5     # a hand under the tool this long (handover/hand) = let go: a hand passing by doesn't count
+HAND_MAX_AGE_S = 0.6     # handover/hand older than this: no hand (its node stopped)
 PICK_TRIES = 2           # tidy: give up on a tool after this many failed picks
 DROP_SPOT_FILE = Path(__file__).resolve().parent.parent / "common" / "drop_spot.json"
 ARM_BASE_FILE = Path(__file__).resolve().parent.parent / "common" / "arm_base.json"
@@ -102,6 +106,8 @@ class Orchestrator:
         self.tools_at: float | None = None
         self.arm: dict = {}
         self.gripper: dict = {}
+        self.hand_since: float | None = None   # handover/hand present without a break since then
+        self.hand_at: float | None = None
         self.safety: str | None = None
         self.safety_at: float | None = None
         self.job: asyncio.Task | None = None
@@ -125,6 +131,13 @@ class Orchestrator:
             self.gripper, self.gripper_at = msg, now
         elif topic == "safety/state":
             self.safety, self.safety_at = msg.get("state"), now
+        elif topic == "handover/hand":
+            if msg.get("present") is True:
+                if self.hand_since is None or self.hand_at is None or now - self.hand_at > HAND_MAX_AGE_S:
+                    self.hand_since = now
+            else:
+                self.hand_since = None
+            self.hand_at = now
         elif topic == "voice/intent":
             self.on_intent(msg)
         self.changed.set()
@@ -242,14 +255,26 @@ class Orchestrator:
         self.say(start_text)
         await self.arm_step({"action": intent, "speed": "normal"}, fail_text)
 
+    def hand_under(self) -> bool:
+        """A camera has seen a hand under the tool held out, without a break, for HAND_RELEASE_S."""
+        now = self.clock()
+        return (self.hand_since is not None and self.hand_at is not None and now - self.hand_at < HAND_MAX_AGE_S
+                and now - self.hand_since >= HAND_RELEASE_S)
+
     async def wait_taken(self, name: str) -> bool:
-        """True once the person has taken the tool; False after give_up_s. StepFailed if the gripper goes quiet."""
+        """True once the person has taken the tool (pulled it: gripper/state, or held a hand under it: the arm
+        lets go); False after give_up_s. StepFailed if the gripper goes quiet."""
         taken = lambda: self.gripper.get("holding") is False and self.gripper_ok()
         lost = lambda: self.require_gripper and not self.gripper_ok()
         end = self.clock() + self.give_up_s
         while self.clock() < end:
-            if await self.wait_for(lambda: taken() or lost(), min(self.remind_s, end - self.clock())):
+            if await self.wait_for(lambda: taken() or self.hand_under() or lost(), min(self.remind_s, end - self.clock())):
                 if taken():
+                    return True
+                if self.hand_under():
+                    print("hand under the tool: letting go", flush=True)
+                    await self.arm_step({"action": "go_handover", "release": True, "speed": "slow"},
+                                        f"I couldn't let go of the {name}.")
                     return True
                 raise StepFailed(f"The gripper stopped answering. I'll keep hold of the {name}.")
             if self.clock() < end:
@@ -410,7 +435,7 @@ async def main() -> None:
     print("arm base:", base or "not measured: no reach check", flush=True)
     orch = Orchestrator(lambda t, p: client.publish(t, json.dumps(p)), drop_spot=drop, arm_base=base,
                         require_gripper=not args.no_gripper)
-    topics = ["voice/intent", "vision/tools", "arm/status", "gripper/state", "safety/state"]
+    topics = ["voice/intent", "vision/tools", "arm/status", "gripper/state", "safety/state", "handover/hand"]
     client.on_connect = lambda c, *_: c.subscribe([(t, 0) for t in topics])
     client.on_message = lambda c, u, m: loop.call_soon_threadsafe(orch.on_message, m.topic, m.payload)
     client.connect(args.host, args.port)

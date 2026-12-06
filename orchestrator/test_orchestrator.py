@@ -487,3 +487,41 @@ def test_tidy_skips_a_tool_out_of_reach():
         assert picks == ["screwdriver"]
         assert any("cutter is too far" in s for s in w.said())
     run(go())
+
+
+# ---- a hand under the tool at the hand-over (handover/hand) ----
+async def hold_hand(w, s, present=True):
+    end = time.monotonic() + s
+    while time.monotonic() < end:
+        w.safe()
+        w.msg("handover/hand", present=present, cameras=["gripper"] if present else [], ts=time.time())
+        await asyncio.sleep(0.05)
+
+
+def test_hand_under_the_tool_lets_go():
+    async def go():
+        w = World(gripper=False, require_gripper=False)
+        w.safe(); w.see(CUTTER)
+        w.msg("voice/intent", intent="fetch", tool="cutter")
+        await w.settle(0.25)                       # at the hand-over
+        await hold_hand(w, 0.8)
+        await w.settle(0.2)
+        assert w.arm_cmds() == ["pick_at", "go_handover", "go_handover", "home"]
+        release = [p for t, p in w.sent if t == "arm/cmd" and p.get("release")]
+        assert release and release[0]["action"] == "go_handover"
+        assert "Here you go." in w.said()
+    run(go())
+
+
+def test_hand_passing_by_does_not_let_go():
+    async def go():
+        w = World(gripper=False, require_gripper=False)
+        w.safe(); w.see(CUTTER)
+        w.msg("voice/intent", intent="fetch", tool="cutter")
+        await w.settle(0.25)
+        for _ in range(4):                         # in and out, never 0.5 s in a row
+            await hold_hand(w, 0.3)
+            await hold_hand(w, 0.1, present=False)
+        assert w.arm_cmds() == ["pick_at", "go_handover"]
+        assert "Here you go." not in w.said()
+    run(go())

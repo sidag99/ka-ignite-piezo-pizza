@@ -464,6 +464,12 @@ class ArmNode:
             return [("grip", JAW_CLOSE_TO)]
         if action == "wrist_spin":
             return self._spin_steps()
+        if action == "go_handover" and cmd.get("release"):
+            # the hand-over's last part: a hand is under the tool, open the jaws. Only where the arm already holds
+            # it out (the supervisor lets hands near the arm during go_handover; nothing else moves)
+            if not self._near("handover"):
+                raise StopMove("release: not at the hand-over spot")
+            return [("grip", GRIP_OPEN)]
         if action == "go_handover":
             # lift high first (upright), then over to the hand-over spot: the tool never sweeps low
             if "upright" not in self.poses or self._near("handover"):

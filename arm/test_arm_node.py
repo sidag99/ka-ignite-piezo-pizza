@@ -402,3 +402,20 @@ def test_dance_only_from_home():
         await dance(node)
         assert node.result == "fail" and "home" in node.reason and mover.log == []
     asyncio.run(go())
+
+
+# ---- release at the hand-over (orchestrator: a hand is under the tool) ----
+def test_release_opens_the_jaws_only_at_the_handover_spot():
+    async def go():
+        node, mover, _ = make(move_time_s=0.02)
+        safety(node, "RUN")
+        await run_cmd(node, {"action": "go_handover", "release": True})      # at 0.0: not there
+        assert node.result == "fail" and "hand-over" in node.reason and mover.log == []
+        mover.angles = list(POSES["handover"])
+        safety(node, "RUN")
+        await run_cmd(node, {"action": "go_handover", "release": True})
+        assert node.result == "ok"
+        moves = [e for e in mover.log if e[0] == "move"]
+        assert len(moves) == 1 and list(moves[0][1]) == [8]                  # the jaws only
+        assert mover.gripper_fraction() == pytest.approx(GRIP_OPEN)
+    asyncio.run(go())
