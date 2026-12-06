@@ -64,8 +64,8 @@ HAND_MAX_AGE_S = 0.6     # handover/hand older than this: no hand (its node stop
 PICK_TRIES = 2           # tidy: give up on a tool after this many failed picks
 DROP_SPOT_FILE = Path(__file__).resolve().parent.parent / "common" / "drop_spot.json"
 ARM_BASE_FILE = Path(__file__).resolve().parent.parent / "common" / "arm_base.json"
-REACH_MM = 255           # the arm picks (gripper pointing down) up to about this far from its base axis: the IK
-                         # reaches 25-26 cm for a low grip (offline check, Sun 6 Dec); 240 refused a pencil at 258
+REACH_MM = 350           # the arm picks up to about this far from its base axis: straight down to ~24 cm, tilted
+                         # beyond (arm MAX_REACH_M, branch far-picks, Sun 6 Dec 10:30); 255 before (straight down only)
 
 
 def load_drop_spot(path: Path = DROP_SPOT_FILE) -> dict | None:
