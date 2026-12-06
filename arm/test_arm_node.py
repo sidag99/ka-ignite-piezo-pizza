@@ -596,3 +596,15 @@ def test_no_fresh_safety_signal_after_planning_still_refuses():
             await node._steps([("pose", "handover")], False)
     asyncio.run(go())
     assert mover.angles[:7] != POSES["handover"][:7]
+
+
+def test_home_stops_just_above_the_taught_rest():
+    # rest lies on the mat: going all the way pressed the jaws in and overloaded motor 4 (07:15 Sun)
+    import arm_node
+    node, mover, _ = make()
+    mover.lift_home = True
+    steps = node._home_steps()
+    assert steps[-1] == ("slow_pose", "_home_up")
+    up, rest = mover.tcp(node.poses["_home_up"]), mover.tcp(node.poses["rest"])
+    assert up[2] - rest[2] == pytest.approx(arm_node.HOME_LIFT_M)
+    assert up[:2] == pytest.approx(rest[:2])

@@ -130,6 +130,9 @@ TURN_Z_M = 0.08           # a gripper not pointing down (at rest it lies on its 
                           # near the table swung the jaw tips into it (Sun 6 Dec, getting up from home)
 TIP_NUDGE_RAD = math.radians(1.0)   # each ease-back of the shoulder, from where it is; at most TIP_NUDGES of them
 TIP_NUDGES = 6
+HOME_LIFT_M = 0.012       # home ends this far above the taught rest (same turn): rest lies on the mat, and the last
+                          # bit down pressed the jaws in, motor 4 strained, crept for 8 s a move and overloaded (07:15 Sun)
+VIA_STUCK_S = 0.25        # a waypoint the arm stops closing in on (by 3 steps) this long counts as passed
 FLOOR_Z_M = 0.03          # nothing waits or crosses lower than this over the mat (the straight line onto a tool aside)
 MAX_REACH_M = 0.26        # quick refusal; the IK has the final say (about 0.24 m with the gripper down)
 GRIP_CLOSE_TARGET = 0.0   # close fully: "stalled" on the way = the jaws met the tool
@@ -478,7 +481,7 @@ class StationMover:
             await self.svc._send(setup)
             await self.svc._send([goal])
         end = time.monotonic() + 8.0
-        last, still_since = None, time.monotonic()
+        best, still_since = None, time.monotonic()
         while True:
             if self.svc._superseded(self.serial, ticket) or self._goals is not goals:
                 return "unknown"
@@ -486,13 +489,14 @@ class StationMover:
             if age is not None and age <= self.svc.settings.stale_after_ms:
                 b = self.svc.resolve(self.serial)
                 now = {m: b.motor(m).steps for m in goals}
-                if all(abs(now[m] - g) <= via_tol for m, g in goals.items()):
+                left = max(abs(now[m] - g) for m, g in goals.items())
+                if left <= via_tol:
                     return "reached"
-                if last is None or any(abs(now[m] - last[m]) > 2 for m in goals):
-                    still_since = time.monotonic()
-                elif time.monotonic() - still_since >= SETTLE_S:
+                # closing in counts, creeping doesn't: a motor pressed against the mat crept 8 s a waypoint
+                if best is None or left < best - 3:
+                    best, still_since = left, time.monotonic()
+                elif time.monotonic() - still_since >= VIA_STUCK_S:
                     return "stalled"
-                last = now
             if time.monotonic() >= end:
                 return "timeout"
             await asyncio.sleep(0.02)
@@ -532,6 +536,7 @@ class StationMover:
 class FakeMover:
     """Stands in for the arm: tests and --fake-arm dry runs."""
     thin_routes = False    # its tool point is linear in the angles: every line would merge into one move
+    lift_home = False      # the tests' home is the taught pose itself
     def __init__(self, move_time_s: float = 0.5, verbose: bool = False):
         self.angles = [0.0] * 8
         self.move_time_s, self.verbose = move_time_s, verbose
@@ -983,6 +988,7 @@ class ArmNode:
         then slowly down: going straight there drags the gripper over the mat. Already at home: just the slow
         last bit. after: the angles the moves planned before this end at (the put-down)."""
         home = "home" if "home" in self.poses else "rest"
+        home = self._lifted(home)
         if self._near(home) and after is None:
             return [("slow_pose", home)]
         hx, hy, _ = self.mover.tcp(self.poses[home])
@@ -1021,6 +1027,19 @@ class ArmNode:
             return route + [("pose", "_above_home")] + down + [("slow_pose", home)]
         # can't: the old way, through upright
         return route + ([("pose", "upright")] if "upright" in self.poses else []) + [("slow_pose", home)]
+
+    def _lifted(self, home: str) -> str:
+        """HOME_LIFT_M above the taught home, turned the same way ("_home_up"), if it solves; else home itself."""
+        if not getattr(self.mover, "lift_home", True):
+            return home
+        hx, hy, hz = self.mover.tcp(self.poses[home])
+        angles, why = self.mover.solve_like((hx, hy, hz + HOME_LIFT_M), self.poses[home], self.poses[home])
+        if angles is None or why is not None:
+            print(f"  home: can't stop {HOME_LIFT_M * 1000:.0f} mm above {home} ({why}): all the way down", flush=True)
+            return home
+        angles[7] = self.poses[home][7]
+        self.poses["_home_up"] = angles
+        return "_home_up"
 
     def _down_as_it_lies(self, home: str) -> list[tuple[str, object]]:
         """A home pose not pointing down (rest lies on its side): straight down onto it from TURN_Z_M as it lies
