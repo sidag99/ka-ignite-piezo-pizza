@@ -66,6 +66,7 @@ Teach a pose by hand: `teach_pose.py release` (from rest, the arm goes limp), mo
 - **Moves over 8 s return `"timeout"`** but the arm still finishes. Use speed ≥ 300 for long moves, or check the position after.
 - Reach is short: with the gripper pointing down, about 20 cm from the base.
 - Servo protection: max torque 50 %, cuts out on over-current / temperature. Don't hold stretched poses for long.
+- Overload protection: a load above the overload threshold for 2 s drops the motor to 20 % torque. All motors came at 25 %; motors 2 and 3 raised to 80 % (Sun 6 Dec 10:55, the shoulder overloaded at full reach). Stored in the motors, not undone by a git checkout: `arm/set_overload.py 25 2 3` sets it back.
 
 ## The arm node (`arm_node.py`, A9 + A10)
 
