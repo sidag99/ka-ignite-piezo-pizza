@@ -1,4 +1,5 @@
-"""pick_at with B's piezo pad (gripper/piezo): delicate tools stop closing on contact.
+"""ARCHIVED with arm/archive/piezo_close.py (Sun 6 Dec, delicate-grip): these test the piezo close, gone from arm_node.py. Not collected by pytest (file name).
+pick_at with B's piezo pad (gripper/piezo): delicate tools stop closing on contact.
 Fake arm, no Station, no broker:  uvx --with paho-mqtt pytest arm/"""
 import asyncio
 import json

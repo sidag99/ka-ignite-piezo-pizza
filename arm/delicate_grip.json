@@ -1,0 +1,6 @@
+{
+  "_how": "Jaw (motor 8) torque cap for delicate tools, in % (5 = 5%). Read again at every delicate close: edit, save, send the next pick_at, no restart. Tried options: 5, 4, 3, 2. A tool listed under tools uses its own value.",
+  "torque_pct": 5,
+  "options_pct": [5, 4, 3, 2],
+  "tools": {}
+}

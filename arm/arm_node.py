@@ -18,10 +18,10 @@ down the vertical line to APPROACH_M above it, centre the jaws on the tool with 
 the rest of the way down slowly, close; the jaws stop short on the tool ("stalled") or close fully
 (missed: open, up, down again, one more try, then fail); ease off a little; straight back up the same line; the gripper camera checks the tool is still between the
 jaws as wide as right after the close (it slipped out: fail, gripper/aim near_px).
-Delicate tools (B's piezo pad, gripper/piezo): for a tool marked "stop_on_contact" in gripper/limits.json
-(or a pick_at with "delicate": true) the jaws close slower and stop the moment the pad feels contact, then
-squeeze only DELICATE_SQUEEZE more, instead of closing until the servo stalls. No gripper/piezo messages
-(piezo Pico off) = they close as before. Other tools ignore the piezo.
+Delicate tools: for a tool marked "stop_on_contact" in gripper/limits.json (or a pick_at with "delicate": true)
+the jaws close slower under a very low motor 8 torque cap (arm/delicate_grip.json, 5%; read at every close) until
+they stall on it, and stay there: no ease-off, no squeeze test after the lift. If the cap is too low to move the
+jaws at all, the pick fails and says so. (The piezo stop-on-contact close is archived in arm/archive/.)
 place_in_holder (A12, no holders): the same way down at common/drop_spot.json, jaws open, up, home.
 
 dance (A15): fast climb to straight up facing forward (nothing sweeps over the bench), then a flowing
@@ -86,8 +86,11 @@ FLOW = False   # pass waypoints on the move (VIA_TOL_*)? Off since Sun 6 Dec 07:
 FLOW_HIGH = True          # ...but pass planned waypoints high up (KD's note, Sun 6 Dec 09:10): pose to pose only, never
 FLOW_HIGH_Z_M = 0.10      # on the way down, with both ends this high. Lower down it stops and settles as before
 JAW_TORQUE_NORMAL = 500   # motor 8 torque limit (reg 0x30, RAM, 0-1000): 500 as all the motors were set (read 09:10)
-DELICATE_TORQUE = 150     # delicate tools (limits.json stop_on_contact): the jaws close with at most 15% so a soft
-                          # one stops them before it squashes (KD's note: try 10-20%). Per tool: "torque_pct"
+DELICATE_FILE = Path(__file__).resolve().parent / "delicate_grip.json"   # the jaw torque cap for delicate tools (limits.json
+                          # stop_on_contact), in %: "torque_pct" (5; tried 5, 4, 3, 2) and per tool "tools": {name: pct}.
+                          # Read again at every delicate close: edit it between picks, no restart (KD, Sun 6 Dec, delicate-grip)
+DELICATE_TORQUE = 50      # 5% (0-1000): if delicate_grip.json is missing or unreadable
+DELICATE_PCT_RANGE = (0.1, 50.0)   # a cap outside this in the file is ignored (the next one down is used)
 STILL_S = 0.2        # after each move: every arm motor within settle jitter this long = the arm is still
 STILL_MAX_S = 1.2    # ...but wait no longer than this for it
 GRIP_OPEN = 0.95  # 1.0 strains the gripper against its end stop
@@ -162,13 +165,12 @@ GRIP_EMPTY_BELOW = GRIP_SHUT + 0.02   # jaws closer than this after the close: n
 GRIP_RELIEVE = 0.005      # after a stalled close, back off this little so the servo doesn't strain (IK API advice).
                           # Was 0.05: the padded jaws squeeze only ~0.011 past touch (0.185 -> 0.174), so 0.05
                           # let go of the tool and parts slipped out on the way up (Sun 6 Dec)
-# Piezo pad in the fixed jaw (B, gripper/piezo): delicate tools stop closing on contact.
-PIEZO_MAX_AGE_S = 1.0        # no gripper/piezo for this long = piezo Pico off: close as before
-USE_PIEZO = False            # Sun 6 Dec 06:40, the user: ignore the piezo for now (it fired on nothing on a pencil):
-                             # delicate tools close until the jaws stall like the rest. True = stop on contact again
-PIEZO_IGNORE_S = 0.15        # contact this soon after the close starts = the jaw's own start jerk
-DELICATE_CLOSE_FACTOR = 0.4  # delicate tools close at 40 % speed: less overshoot after the contact
-DELICATE_SQUEEZE = 0.02      # after contact, close this much more (0-1 open), just enough to hold
+# Delicate tools (limits.json stop_on_contact): the jaws close slowly under a very low torque cap (DELICATE_TORQUE)
+# until they stall on the tool, and stay there: no ease-off (GRIP_RELIEVE), no SQUEEZE_TEST after the lift. The piezo
+# stop-on-contact close and its DELICATE_SQUEEZE are archived in arm/archive/piezo_close.py (Sun 6 Dec, delicate-grip).
+DELICATE_CLOSE_FACTOR = 0.4  # delicate tools close at 40 % speed: a soft first touch
+DELICATE_MOVED_MIN = 0.05    # a delicate close that moved the jaws less than this (0-1 open) from where they started
+                             # didn't close at all: the torque cap is too low to move them (not a grip)
 # Gripper-camera aim (vision/mac/jaw_aim.py -> gripper/aim): at <name>_above, before the slow way down, move the
 # open jaws across until the tool sits midway between them. Measured Sun 6 Dec 01:47 over the screwdriver at 17 cm:
 # vision's position was ~18 mm off across the jaws there, more than the ~7 mm the 39 mm open jaws leave around a
@@ -764,8 +766,28 @@ def load_jaw_torques(path: Path = LIMITS_FILE) -> dict[str, int]:
         return {}
 
 
+def load_delicate_grip(path: Path = DELICATE_FILE) -> tuple[dict[str, int], int | None]:
+    """arm/delicate_grip.json as motor 8 caps (0-1000): ({tool: cap}, default cap or None). Values outside
+    DELICATE_PCT_RANGE, and a missing or broken file, are skipped with a line in the log."""
+    lo, hi = DELICATE_PCT_RANGE
+    ok = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and lo <= v <= hi
+    try:
+        cfg = json.loads(path.read_text())
+    except Exception as e:
+        print(f"  {path.name} unreadable ({e}): jaw cap {DELICATE_TORQUE / 10:.0f}%", flush=True)
+        return {}, None
+    tools = cfg.get("tools") if isinstance(cfg.get("tools"), dict) else {}
+    for n, v in tools.items():
+        if not ok(v):
+            print(f"  {path.name}: {n} {v!r} ignored (needs {lo}-{hi} %)", flush=True)
+    pct = cfg.get("torque_pct")
+    if pct is not None and not ok(pct):
+        print(f"  {path.name}: torque_pct {pct!r} ignored (needs {lo}-{hi} %)", flush=True)
+    return ({n: round(v * 10) for n, v in tools.items() if ok(v)}, round(pct * 10) if ok(pct) else None)
+
+
 def load_delicate_tools(path: Path = LIMITS_FILE) -> set[str]:
-    """Tools B marked "stop_on_contact" in gripper/limits.json (the piezo stops their close)."""
+    """Tools B marked "stop_on_contact" in gripper/limits.json (they close under a low jaw torque cap)."""
     try:
         tools = json.loads(path.read_text()).get("tools", {})
     except (OSError, ValueError):
@@ -783,7 +805,7 @@ def load_poses(path: Path = POSES_FILE) -> dict[str, list[float]]:
 class ArmNode:
     def __init__(self, mover, poses: dict[str, list[float]], publish, clock=time.monotonic, allow_goto: bool = False,
                  base: dict | None = None, drop_spot: dict | None = None, delicate_tools: set[str] | None = None,
-                 use_piezo: bool = USE_PIEZO):
+                 delicate_file: Path = DELICATE_FILE):
         self.mover, self.poses, self.publish, self.clock = mover, poses, publish, clock
         self.taught = set(poses)    # poses.json names; planned waypoints are added to self.poses later
         # rest/upright were recorded with the jaws at 0.012, well past where they meet (~0.18): every home
@@ -802,14 +824,13 @@ class ArmNode:
         self.reason: str | None = None  # for the log; not part of arm/status
         self._task: asyncio.Task | None = None
         self.delicate_tools = set(delicate_tools or ())
+        self.delicate_file = delicate_file      # arm/delicate_grip.json, read at every delicate close
         self.jaw_torques = load_jaw_torques()   # per tool, from B's limits.json "torque_pct" (none set yet)
         self.pick_tool: str | None = None
         self.jaw_torque: int | None = None      # what motor 8's torque limit was last set to (None: not yet)
-        self.use_piezo = use_piezo
         self.delicate = False                 # the pick in progress is a delicate tool
         self.lines: dict[str, tuple[list[str], list[str]]] = {}   # _pick/_place: waypoint names (high part, slow part)
         self.line_top: dict[str, float] = {}
-        self.piezo_seen_at: float | None = None
         self.arm_tool: str | None = None      # the two-armed tool _find_arm looks for (its length)
         self.aim_one_arm = False              # aim at the tool strip nearest the jaws' middle (one handle)
         self.timing: list[str] = []           # per action: seconds per step, printed at the end
@@ -817,7 +838,6 @@ class ArmNode:
         self.aim: dict | None = None          # newest gripper/aim and when it came
         self.aim_at: float | None = None
         self.line_at: dict[str, tuple[float, float, float, float, float]] = {}   # name: (x, y, z_low, rise, yaw)
-        self.piezo_contact_at: float | None = None
 
     # ---- messages in ----
     def on_message(self, topic: str, payload: bytes) -> None:
@@ -831,14 +851,6 @@ class ArmNode:
             self.handle_cmd(msg)
         elif topic == "gripper/aim" and isinstance(msg, dict):
             self.aim, self.aim_at = msg, self.clock()
-        elif topic == "gripper/piezo" and isinstance(msg, dict):
-            now = self.clock()
-            self.piezo_seen_at = now
-            if msg.get("contact") or msg.get("touch") or msg.get("press"):
-                self.piezo_contact_at = now
-
-    def piezo_alive(self) -> bool:
-        return self.piezo_seen_at is not None and self.clock() - self.piezo_seen_at < PIEZO_MAX_AGE_S
 
     def handle_cmd(self, cmd: dict) -> None:
         action = cmd.get("action")
@@ -1528,7 +1540,7 @@ class ArmNode:
                      base: int = NORMAL_SPEED, accel: int = ACCEL, stop_when=None, tip_guard: bool = True,
                      via: bool = False, via_tol: int = VIA_TOL_STEPS, nudge: bool = True) -> str:
         """One move, watched every 50 ms: the safety gate closing holds the arm and fails the action.
-        stop_when() turning true holds everything where it is and returns "contact" (the piezo)."""
+        stop_when() turning true holds everything where it is and returns "contact" (unused since the piezo close was archived)."""
         if not self.gate.allows(self.clock()):
             raise StopMove(f"safety: {self.gate.why_not(self.clock())}")
         speed = self._speed(slow_asked, factor_asked, base)
@@ -1571,40 +1583,26 @@ class ArmNode:
     async def _close(self, name: str, slow_asked: bool) -> None:
         """Close the jaws on the tool. They stop short ("stalled") on a tool; closing all the way means they
         missed: open, go back up, come down again and try once more (A13), then fail."""
-        await self._jaw_torque(self.jaw_torques.get(self.pick_tool or "", DELICATE_TORQUE) if self.delicate
-                               else JAW_TORQUE_NORMAL)
+        await self._jaw_torque(self._delicate_torque() if self.delicate else JAW_TORQUE_NORMAL)
         for attempt in (1, 2):
-            if self.delicate and self.use_piezo and self.piezo_alive():
-                status = None
-                for _ in range(2):
-                    status = await self._close_delicate(slow_asked)
-                    opening = self.mover.gripper_fraction()
-                    if status != "contact" or opening < GRIP_EMPTY_BELOW:
-                        break
-                    if await self._contact_holds(opening, slow_asked):
-                        # the pad felt it and the jaws stop on it: hold it just firmly enough, no stall
-                        print(f"  gripped gently on piezo contact (jaws at {opening:.2f})", flush=True)
-                        self.hold_ref = await self._fresh_near(self.clock())
-                        return
-                    # Sun 6 Dec 06:35: contact with the jaws at 0.75 on a pencil (~0.3): the pad fired on
-                    # nothing, the pick lifted empty jaws
-                    print(f"  piezo contact at {opening:.2f} but the jaws close freely past it: not the tool,"
-                          " closing on", flush=True)
-                    status = None
-                if status is None:   # the pad keeps firing on nothing: close until the jaws stall on the tool
-                    status = await self._drive({8: self.mover.gripper_angle(GRIP_CLOSE_TARGET)}, slow_asked,
-                                               DELICATE_CLOSE_FACTOR)
-            else:
-                if self.delicate:
-                    # the force is capped (_jaw_torque): close slowly until the jaws stall on it (KD's note, 09:10)
-                    print(f"  delicate: closing slowly with the jaw torque capped at {self.jaw_torque / 10:.0f}%", flush=True)
-                status = await self._drive({8: self.mover.gripper_angle(GRIP_CLOSE_TARGET)}, slow_asked,
-                                           DELICATE_CLOSE_FACTOR if self.delicate else 1.0)
+            started = self.mover.gripper_fraction()
+            if self.delicate:
+                # the force is capped (_jaw_torque): close slowly until the jaws stall on the tool
+                print(f"  delicate: closing slowly with the jaw torque capped at {self.jaw_torque / 10:.1f}%", flush=True)
+            status = await self._drive({8: self.mover.gripper_angle(GRIP_CLOSE_TARGET)}, slow_asked,
+                                       DELICATE_CLOSE_FACTOR if self.delicate else 1.0)
             opening = self.mover.gripper_fraction()
+            if self.delicate and started - opening < DELICATE_MOVED_MIN:
+                # stalled where it started: at this torque cap the jaws can't move at all, so they hold nothing
+                await self._step("grip", GRIP_OPEN, slow_asked)
+                raise StopMove(f"delicate close: the jaws didn't move ({started:.2f} -> {opening:.2f}) at a "
+                               f"{self.jaw_torque / 10:.1f}% torque cap: raise torque_pct for this tool")
             if status in ("stalled", "timeout") and opening >= GRIP_EMPTY_BELOW:
-                # holding: ease off a little so the servo doesn't strain against the handle. "timeout": the servo
-                # stopped on the handle without reporting a stall (Sun 6 Dec 02:50: jaws at 0.47 on the screwdriver)
-                await self._drive({8: self.mover.gripper_angle(min(opening + GRIP_RELIEVE, GRIP_OPEN))}, slow_asked)
+                # holding. "timeout": the servo stopped on the handle without reporting a stall (Sun 6 Dec 02:50:
+                # jaws at 0.47 on the screwdriver). Normal tools: ease off a little so the servo doesn't strain
+                # against the handle. Delicate ones stay where they stalled: the low torque cap is the limit
+                if not self.delicate:
+                    await self._drive({8: self.mover.gripper_angle(min(opening + GRIP_RELIEVE, GRIP_OPEN))}, slow_asked)
                 print(f"  gripped (jaws at {opening:.2f})", flush=True)
                 self.hold_ref = await self._fresh_near(self.clock())
                 return
@@ -1619,23 +1617,24 @@ class ArmNode:
             await self._aim(name, slow_asked)                    # look again: the close may have nudged it
             await self._steps([("approach", n) for n in self.lines[name][1]], slow_asked)   # straight down again
 
+    def _delicate_torque(self) -> int:
+        """Motor 8 cap (0-1000) for this delicate pick, read now: delicate_grip.json "tools" for this tool, else
+        B's limits.json "torque_pct" for it, else delicate_grip.json "torque_pct", else DELICATE_TORQUE."""
+        tool = self.pick_tool or ""
+        file_tools, file_pct = load_delicate_grip(self.delicate_file)
+        limits = load_jaw_torques()
+        if tool in file_tools:
+            return file_tools[tool]
+        if tool in limits:
+            return limits[tool]
+        return file_pct if file_pct is not None else DELICATE_TORQUE
+
     async def _jaw_torque(self, limit: int) -> None:
         """Set motor 8's torque limit before a close: low for delicate tools, normal for the rest. A low one left
         on after a delicate pick only makes the jaws weaker; the next normal close sets it back."""
         if limit != self.jaw_torque:
             await self.mover.set_jaw_torque(limit)
             self.jaw_torque = limit
-
-    async def _contact_holds(self, opening: float, slow_asked: bool) -> bool:
-        """After a piezo contact, before lifting: ask the jaws SQUEEZE_TEST tighter. A tool stops them at once;
-        closing freely past SQUEEZE_FREE = the pad fired on nothing. Held: settle just DELICATE_SQUEEZE in."""
-        await self._drive({8: self.mover.gripper_angle(max(opening - SQUEEZE_TEST, GRIP_SHUT))},
-                          slow_asked, DELICATE_CLOSE_FACTOR)
-        if opening - self.mover.gripper_fraction() >= SQUEEZE_FREE:
-            return False
-        await self._drive({8: self.mover.gripper_angle(max(opening - DELICATE_SQUEEZE, GRIP_SHUT))},
-                          slow_asked, DELICATE_CLOSE_FACTOR)
-        return True
 
     async def _fresh_near(self, arrived: float) -> int | None:
         """gripper/aim near_px from a frame at least AIM_SETTLE_S after arriving; None if there's none."""
@@ -1695,9 +1694,13 @@ class ArmNode:
         something = held, ease off again. Then the gripper camera, as a cross check in the log: is the tool as wide
         between the jaws as right after the close (a fallen one far below looks narrower; one lying just under
         the jaws can look as wide, so the squeeze decides)."""
+        if self.delicate:
+            # no squeeze test: it would squeeze a soft tool again. Only the gripper camera, in the log
+            print("  delicate: no squeeze test after the lift (camera check only)", flush=True)
+            await self._camera_hold_check()
+            return
         before = self.mover.gripper_fraction()
-        factor = DELICATE_CLOSE_FACTOR if self.delicate else 1.0
-        await self._drive({8: self.mover.gripper_angle(max(before - SQUEEZE_TEST, GRIP_SHUT))}, False, factor)
+        await self._drive({8: self.mover.gripper_angle(max(before - SQUEEZE_TEST, GRIP_SHUT))}, False)
         after = self.mover.gripper_fraction()
         if before - after >= SQUEEZE_FREE:
             self.hold_ref = None
@@ -1771,15 +1774,6 @@ class ArmNode:
         print(f"  aim: {off:+.0f} px off the middle after moving ({(x - x0) * 1000:+.0f}, {(y - y0) * 1000:+.0f}) mm: going down", flush=True)
 
 
-    async def _close_delicate(self, slow_asked: bool) -> str:
-        """Close slowly; "contact" as soon as the piezo pad feels the tool (not in the first PIEZO_IGNORE_S)."""
-        started = self.clock()
-        touched = lambda: (self.piezo_contact_at is not None
-                           and self.piezo_contact_at > started + PIEZO_IGNORE_S)
-        return await self._drive({8: self.mover.gripper_angle(GRIP_CLOSE_TARGET)}, slow_asked,
-                                 DELICATE_CLOSE_FACTOR, stop_when=touched)
-
-
 async def watchdog(node: ArmNode) -> None:
     """Idle check: report once when the safety signal is lost (moves check it themselves)."""
     was = None
@@ -1814,11 +1808,11 @@ async def main() -> None:
     base, drop = load_arm_base(), load_drop_spot()
     node = ArmNode(mover, load_poses(), publish, allow_goto=args.allow_goto, base=base, drop_spot=drop,
                    delicate_tools=load_delicate_tools())
-    print("delicate tools (stop on piezo contact):", ", ".join(sorted(node.delicate_tools)) or "none",
-          "" if node.use_piezo else "(piezo ignored: USE_PIEZO off, they close until the jaws stall)")
+    print("delicate tools (close slowly under a low jaw torque cap):", ", ".join(sorted(node.delicate_tools)) or "none",
+          f"| jaw cap from {DELICATE_FILE.name} (read at every close):", load_delicate_grip())
     print("arm base on the mat:", base or "NOT MEASURED (A7): pick_at will fail",
           "| drop spot:", drop or "not measured: place_in_holder will fail")
-    client.on_connect = lambda c, *_: c.subscribe([("safety/state", 0), ("arm/cmd", 1), ("gripper/piezo", 0), ("gripper/aim", 0)])
+    client.on_connect = lambda c, *_: c.subscribe([("safety/state", 0), ("arm/cmd", 1), ("gripper/aim", 0)])
     client.on_message = lambda c, u, m: loop.call_soon_threadsafe(node.on_message, m.topic, m.payload)
     client.connect(args.host, args.port)
     client.loop_start()
