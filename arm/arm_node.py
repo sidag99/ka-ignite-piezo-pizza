@@ -72,7 +72,11 @@ FRESH_STATE_S = 0.15     # before a move, wait (up to 2 s) for motor state this 
                          # loop and Station's state goes stale (home failed: "latest motor state is 1420 ms old")
 SHOULDER_FIX_BELOW_M = 0.06   # the shoulder-overshoot correction only near the mat (goal tip lower than this);
                               # higher up a few mm don't matter and the extra move made every route stutter
-ACCEL = 10
+ACCEL = 6   # gentler starts and stops (10 until Sun 6 Dec 07:40: the arm swayed and vibrated at each one)
+FLOW = False   # pass waypoints on the move (VIA_TOL_*)? Off since Sun 6 Dec 07:40: a new goal mid-swing shook
+               # the arm ("better to stop and stabilize than moving and missing with jerky movements")
+STILL_S = 0.2        # after each move: every arm motor within settle jitter this long = the arm is still
+STILL_MAX_S = 1.2    # ...but wait no longer than this for it
 GRIP_OPEN = 0.95  # 1.0 strains the gripper against its end stop
 GRIP_CLOSED_DEFAULT = 0.2  # until B's close_gentle takes over
 JAW_CLOSE_TO = 0.19       # jaw_close (stop box CLOSE JAW): where the gripped jaws just touch, so no straining
@@ -458,6 +462,25 @@ class StationMover:
                 return
             await asyncio.sleep(0.02)
 
+    async def _wait_still(self) -> None:
+        """Hold until no arm motor moves more than the settle jitter for STILL_S (at most STILL_MAX_S), so the
+        next move starts from a still arm, not mid-sway."""
+        from elrobot_ik.service import find_arm
+        jitter = getattr(self.svc.settings, "settle_jitter_steps", 2)
+        end = time.monotonic() + STILL_MAX_S
+        last, since = None, time.monotonic()
+        while time.monotonic() < end:
+            arm = find_arm(self.client.buses(), self.serial)
+            if arm is None:
+                return
+            now = arm.steps()[:len(ARM_MOTORS)]
+            if last is None or any(abs(a - b) > jitter for a, b in zip(now, last) if a >= 0 and b >= 0):
+                since = time.monotonic()
+            elif time.monotonic() - since >= STILL_S:
+                return
+            last = now
+            await asyncio.sleep(0.02)
+
     async def move(self, angles: dict[int, float], speed: int, accel: int = ACCEL, via: bool = False,
                    via_tol: int = VIA_TOL_STEPS, nudge: bool = True) -> str:
         bus = self._bus()
@@ -473,6 +496,8 @@ class StationMover:
                     result = await self.svc._execute(bus, goals, speed, accel, ticket)
             finally:
                 self.svc.settings = keep
+            if result.status in ("reached", "stalled"):
+                await self._wait_still()     # "reached" comes within 15 steps, often still swinging in
             return result.status
         # on the way: send the goal and return once close (VIA_TOL_STEPS) while still moving; no settle, no nudges
         from elrobot_ik.station.commands import drive_commands
@@ -1154,7 +1179,7 @@ class ArmNode:
         for i in range(len(steps)):
             kind, arg = steps[i]
             nxt = steps[i + 1][0] if i + 1 < len(steps) else None
-            via = (isinstance(arg, str) and arg not in self.taught
+            via = (FLOW and isinstance(arg, str) and arg not in self.taught
                    and ((kind in ("pose", "slow_pose") and nxt in ("pose", "slow_pose"))
                         or (kind == "approach" and nxt == "approach")))
             t0 = self.clock()

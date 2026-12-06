@@ -492,8 +492,30 @@ def test_shoulder_overshoot_high_above_the_mat_is_left_alone():
     asyncio.run(go())
 
 
-def test_route_waypoints_are_passed_through_and_the_end_settles():
-    """Planned waypoints followed by another pose go out as via moves; taught poses and the last one settle."""
+def test_every_waypoint_is_a_full_stop_now():
+    """FLOW off (Sun 6 Dec 07:40, the arm shook when new goals came mid-swing): every move stops and settles."""
+    async def go():
+        node, mover, _ = make(move_time_s=0.02)
+        vias = []
+        real_move = mover.move
+
+        async def watch(angles, speed, accel=10, via=False, **kw):
+            vias.append(via)
+            return await real_move(angles, speed, accel)
+        mover.move = watch
+        safety(node, "RUN")
+        for i in range(3):
+            node.poses[f"_x{i}"] = [0.1 * i, 0.2, 0.2, 0.0, 0.0, 0.0, 0.0, 0.0]
+        node.busy = True
+        await node._steps([("pose", "_x0"), ("pose", "_x1"), ("pose", "_x2"), ("slow_pose", "rest")], False)
+        assert vias == [False, False, False, False]
+    asyncio.run(go())
+
+
+def test_route_waypoints_are_passed_through_and_the_end_settles(monkeypatch):
+    """With FLOW on: planned waypoints followed by another pose go out as via moves; the last one settles."""
+    import arm_node
+    monkeypatch.setattr(arm_node, "FLOW", True)
     async def go():
         node, mover, _ = make(move_time_s=0.02)
         vias = []
