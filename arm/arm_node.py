@@ -152,7 +152,7 @@ AIM_TRIES = 4
 AIM_MAX_M = 0.04          # more than this from where vision said: not the tool, don't go down
 AIM_SETTLE_S = 0.5        # after arriving, only frames from this much later (camera 5 Hz + lag)
 AIM_WAIT_S = 2.0
-TWO_ARMED = {"cutter", "tool3", "forceps"}   # grip one handle, not both (both: the jaws ride on the splayed pair, it slips)
+TWO_ARMED = {"cutter", "tool3"}   # grip one handle, not both (both: the jaws ride on the splayed pair, it slips); forceps are gripped by the head or middle like one piece (the user, Sun 6 Dec: the strip search chased between its arms)
 TOOL_LENGTH_M = {"cutter": 0.129, "forceps": 0.124, "tool3": 0.128}   # vision/mac/refs/overhead/sizes.json
 ARM_SHIFT_FRAC = (0.25, 0.30)  # look this share of the tool's length from its middle (vision's rectangle centre)
                           # along it, either way, for the end where the two handles lie apart; a little further out
