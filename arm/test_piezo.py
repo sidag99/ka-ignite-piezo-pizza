@@ -4,7 +4,9 @@ import asyncio
 import json
 import time
 
-from arm_node import DELICATE_SQUEEZE, GRIP_OPEN, ArmNode, FakeMover, load_delicate_tools
+import pytest
+
+from arm_node import DELICATE_SQUEEZE, GRIP_OPEN, GRIP_RELIEVE, ArmNode, FakeMover, load_delicate_tools
 
 BASE = {"x_mm": 300.0, "y_mm": -50.0, "yaw_deg": 90.0}
 POSES = {"rest": [0.1] * 8, "upright": [0.5] * 8, "handover": [0.2] * 8}
@@ -68,7 +70,7 @@ def test_contact_right_at_the_start_is_ignored():
         await run(node, mover, pick("lip_balm"), contact_after_s=None)
         assert node.result == "ok"
         assert ("hold",) not in mover.log                 # no contact while closing: closed until it stalled
-        assert mover.gripper_fraction() == 0.30           # stalled at 0.25, eased off as before
+        assert mover.gripper_fraction() == pytest.approx(0.25 + GRIP_RELIEVE)   # stalled at 0.25, eased off as before
     asyncio.run(go())
 
 
@@ -78,7 +80,7 @@ def test_delicate_without_piezo_closes_as_before():
         await run(node, mover, pick("lip_balm"), piezo=False)
         assert node.result == "ok"
         assert ("hold",) not in mover.log
-        assert mover.gripper_fraction() == 0.30
+        assert mover.gripper_fraction() == pytest.approx(0.25 + GRIP_RELIEVE)
     asyncio.run(go())
 
 
@@ -88,7 +90,7 @@ def test_normal_tool_ignores_the_piezo():
         await run(node, mover, pick("screwdriver"), contact_after_s=0.25)
         assert node.result == "ok"
         assert ("hold",) not in mover.log
-        assert mover.gripper_fraction() == 0.30
+        assert mover.gripper_fraction() == pytest.approx(0.25 + GRIP_RELIEVE)
     asyncio.run(go())
 
 

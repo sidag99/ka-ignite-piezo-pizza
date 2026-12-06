@@ -7,7 +7,7 @@ import time
 
 import pytest
 
-from arm_node import APPROACH_FACTOR, MIN_GRIP_Z_M, NORMAL_SPEED, ArmNode, FakeMover
+from arm_node import APPROACH_FACTOR, GRIP_RELIEVE, MIN_GRIP_Z_M, NORMAL_SPEED, ArmNode, FakeMover
 from mat_frame import arm_to_mat, fit_base, jaw_yaws, mat_to_arm
 
 # Arm base 300 mm along the mat's near edge, 50 mm in from it, facing mat +y (into the mat).
@@ -85,7 +85,7 @@ def test_pick_sequence():
         above, down = node.poses["_pick_above"], node.poses["_pick_down"]
         assert above[:2] == pytest.approx([0.15, 0.0]) and down[2] == pytest.approx(MIN_GRIP_Z_M)
         assert above[2] - down[2] == pytest.approx(0.05)
-        assert mover.gripper_fraction() == pytest.approx(0.30)   # eased off from 0.25
+        assert mover.gripper_fraction() == pytest.approx(0.25 + GRIP_RELIEVE)   # eased off from 0.25
     asyncio.run(go())
 
 

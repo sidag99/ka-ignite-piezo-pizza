@@ -82,7 +82,9 @@ MAX_REACH_M = 0.26        # quick refusal; the IK has the final say (about 0.24 
 GRIP_CLOSE_TARGET = 0.0   # close fully: "stalled" on the way = the jaws met the tool
 GRIP_SHUT = 0.174         # a full close with nothing held stops here (new grips, Sat 5 Dec 23:30: 0.174 twice)
 GRIP_EMPTY_BELOW = GRIP_SHUT + 0.02   # jaws closer than this after the close: nothing between them (touch ~0.185)
-GRIP_RELIEVE = 0.05       # after a stalled close, back off this much so the servo doesn't strain (IK API advice)
+GRIP_RELIEVE = 0.005      # after a stalled close, back off this little so the servo doesn't strain (IK API advice).
+                          # Was 0.05: the padded jaws squeeze only ~0.011 past touch (0.185 -> 0.174), so 0.05
+                          # let go of the tool and parts slipped out on the way up (Sun 6 Dec)
 # Piezo pad in the fixed jaw (B, gripper/piezo): delicate tools stop closing on contact.
 PIEZO_MAX_AGE_S = 1.0        # no gripper/piezo for this long = piezo Pico off: close as before
 PIEZO_IGNORE_S = 0.15        # contact this soon after the close starts = the jaw's own start jerk
