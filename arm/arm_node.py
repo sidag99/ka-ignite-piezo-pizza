@@ -49,7 +49,7 @@ import math
 import time
 from pathlib import Path
 
-from mat_frame import jaw_yaws, load_arm_base, load_drop_spot, mat_to_arm
+from mat_frame import jaw_yaws, load_arm_base, load_drop_spot, mat_to_arm, wrap_pi
 
 POSES_FILE = Path(__file__).with_name("poses.json")
 ARM_ID = "5B61034636"
@@ -63,6 +63,7 @@ VIA_TOL_STEPS = 60  # a waypoint on the way (not the end of a route) counts as p
                     # joint): the next goal goes out while still moving, so routes flow instead of stop-settle-
                     # nudge at every 4 cm (Sun 6 Dec: "jerky, it keeps adjusting")
 SETTLE_S = 0.25
+IK_MARGIN_RAD = 0.0   # see StationMover.connect: nearest solution to the seed wins (3 deg was not enough: rest sits 2-3 deg from three limits)
 MIN_SYNC_SPEED = 20       # servo steps/s: the floor for a motor that barely moves (0 would mean full speed)
 # Every move gives each motor its own speed and acceleration, in proportion to how far it turns, so all arrive
 # together and the arm follows the straight joint path the planner checked. One speed for all (the IK API's way)
@@ -125,6 +126,10 @@ LIFT_Z_M = (0.12, 0.10, 0.08, 0.07, 0.06, SAFE_Z_M)   # rise this high, the high
 # down. Straight down the gripper reaches only ~100 mm up, so up there it may tilt (TILTS_RAD).
 CLEAR_Z_M = (0.15, 0.13, 0.12, 0.10)   # the highest that solves all the way across
 CROSS_STEP_M = 0.04
+# A waypoint a few cm from the last one may turn no motor more than this. More means the solver jumped to another
+# arrangement of the joints: the arm swings wildly between two near points (motor 7 turned 325 deg on a 4 cm step
+# home, Sun 6 Dec 08:00). The planner then tries a tilt / height / jaw direction that doesn't.
+MAX_SWING_RAD = math.radians(75)
 TILTS_RAD = tuple(math.radians(d) for d in (0, 15, 30, 45, 60))
 TIP_FLOOR_M = 0.0         # the tool point (jaw tips) never below the table top, by the arm's own joint readings:
                           # a move aiming lower is refused; one that sinks below it (the shoulder stops forward of
@@ -261,6 +266,16 @@ SHOULDER_SETTLE_RAD = math.radians(1.5)
 SHOULDER_FIX_MAX_RAD = math.radians(12)
 
 
+def swing_problem(a: list[float], b: list[float], limit: float | None) -> str | None:
+    """Why the move a -> b turns a motor by more than limit (rad), or None (also with no limit)."""
+    if limit is None:
+        return None
+    j = max(range(7), key=lambda k: abs(b[k] - a[k]))
+    if abs(b[j] - a[j]) <= limit:
+        return None
+    return f"motor {j + 1} would swing {math.degrees(b[j] - a[j]):.0f} deg (another arrangement of the arm)"
+
+
 class StationMover:
     """Moves the real arm through Station, reusing the elrobot-ik package (calibration, collisions).
     Angles in and out are the model's (JOINT_OFFSET_RAD applied), as the IK and collision checks use them."""
@@ -294,6 +309,13 @@ class StationMover:
         mover = cls(ArmService.build(client, settings, model), client, serial)
         import elrobot_ik.service as service_module
         service_module.drive_commands = mover.synced_drive_commands   # the IK API's moves too
+        import elrobot_ik.kinematics.ik as ik_module
+        # The solver ranks its solutions by room from the joint limits first (up to 15 deg), nearness to the seed
+        # second: near a limit (rest, the low poses) each waypoint took a different arrangement of the arm, and
+        # neighbouring waypoints mm apart swung a joint 120-320 deg (the wild, jerky moves, Sun 6 Dec). With 3 deg
+        # 0 every solution ties on room and the one nearest where the arm is wins (rest sits 2-3 deg from the limits of
+        # motors 1, 4 and 6, so the nearby solution always had 0 deg room and lost even to a 1.3 deg far one).
+        ik_module._MARGIN_CAP_RAD = IK_MARGIN_RAD
         return mover
 
     def synced_drive_commands(self, bus_serial: str, goals: dict[int, int], speed: int, accel: int) -> list:
@@ -369,8 +391,8 @@ class StationMover:
         angles[7] = seed[7]
         return angles, self.segment_problem(list(seed), angles)
 
-    def solve_high(self, xyz: tuple[float, float, float], jaw_yaw: float, seed: list[float]
-                   ) -> tuple[list[float] | None, str | None]:
+    def solve_high(self, xyz: tuple[float, float, float], jaw_yaw: float, seed: list[float],
+                   max_swing: float | None = None) -> tuple[list[float] | None, str | None]:
         """Like solve_tcp, but the gripper may tilt (up to MAX_TILT_RAD, towards or away from the base) when it
         can't point straight down there: straight down it reaches only ~100 mm up, crossing is CLEAR_Z_M."""
         import numpy as np
@@ -389,7 +411,7 @@ class StationMover:
                     continue
                 angles = [float(v) for v in res.angles]
                 angles[7] = seed[7]
-                why = self.segment_problem(list(seed), angles)
+                why = swing_problem(seed, angles, max_swing) or self.segment_problem(list(seed), angles)
                 if why is None:
                     return angles, None
                 last = why
@@ -425,11 +447,13 @@ class StationMover:
         return angles, self.segment_problem(list(seed), angles)
 
     def points_down(self, angles: list[float]) -> bool:
-        """The gripper within ~25 deg of pointing straight down."""
+        """The gripper within ~25 deg of pointing straight down: solve_tcp's down is rpy(-90 deg, 0, yaw), so the
+        tool frame's y axis points down (its z axis is horizontal there). Checking z (until Sun 6 Dec 07:45) called
+        every pose sideways: each route from a pick rose as if from rest, and the hand-over failed from 21 cm out."""
         from elrobot_ik.kinematics.transforms import urdf_to_world
         self.svc.model.set_angles(list(angles))
         R = urdf_to_world(self.svc.model.frame_urdf("tcp"))[:3, :3]
-        return -R[2, 2] > math.cos(math.radians(25))
+        return -R[2, 1] > math.cos(math.radians(25))
 
     def jaw_yaw(self, angles: list[float]) -> float:
         """solve_tcp's jaw_yaw for these angles (the tool frame's x axis in the table plane)."""
@@ -586,7 +610,7 @@ class FakeMover:
     def tcp(self, angles: list[float] | None = None) -> list[float]:
         return list((angles if angles is not None else self.angles)[:3])   # solve_tcp's fake angles encode it
 
-    def solve_high(self, xyz, jaw_yaw: float, seed: list[float]):
+    def solve_high(self, xyz, jaw_yaw: float, seed: list[float], max_swing: float | None = None):
         return self.solve_tcp(xyz, jaw_yaw, seed)
 
     def solve_like(self, xyz, ref: list[float], seed: list[float]):
@@ -861,7 +885,19 @@ class ArmNode:
                 if sideways and p in ups and p[2] <= TURN_Z_M + 1e-6:
                     angles, why = self.mover.solve_like(p, now, seed)      # up as it lies, no turning yet
                 else:
-                    angles, why = self.mover.solve_high(p, yaw, seed)
+                    first_turn = sideways and not poses        # from upright/hand-over the first one turns the wrist
+                    # the jaws turn with the base on the way across (the wrist stays as it is): keeping them pointing
+                    # one way over the mat twisted the wrist into its limit when the base turned ~100 deg
+                    turn = wrap_pi(math.atan2(p[1], p[0]) - math.atan2(y, x)) if math.hypot(x, y) > 0.03 else 0.0
+                    angles, why = self.mover.solve_high(p, wrap_pi(yaw + turn), seed,
+                                                        None if first_turn else MAX_SWING_RAD)
+                    if first_turn and p not in ups and angles is not None and why is None \
+                            and self._lowest_on(now, angles) < min(z, top) - 0.03:
+                        angles, why = None, "the first move across dips"
+                    if first_turn and p not in ups and (angles is None or why is not None) and p != across[-1]:
+                        # upright stands above the base, where the gripper can't point down: skip ahead (Sun 6 Dec)
+                        why = None
+                        continue
                 if angles is None or why is not None:
                     break
                 poses.append(angles)
@@ -887,6 +923,8 @@ class ArmNode:
             seed, poses, why = now, [], None
             for h in list(reversed(_line(top, z)))[1:]:      # from here up
                 angles, why = self.mover.solve_tcp((x, y, h), self._wrist_yaw(now), seed)
+                if angles is not None and why is None:
+                    why = swing_problem(seed, angles, MAX_SWING_RAD)
                 if angles is None or why is not None:
                     break
                 poses.append(angles)
@@ -914,6 +952,11 @@ class ArmNode:
         if dist > MAX_REACH_M:
             raise StopMove(f"{dist * 100:.0f} cm from the arm base: out of reach (about 20 cm)")
         problems = []
+        # the jaws are symmetric (yaw and yaw + 180 deg grip alike): try first the one nearer the jaws' direction
+        # now, so the wrist turns at most ~90 deg on the way down (it took the one nearer 0 until Sun 6 Dec 08:00
+        # and swung motor 7 up to 240 deg in one move)
+        now_yaw = self._wrist_yaw(start)
+        yaws = sorted(yaws, key=lambda y: abs(wrap_pi(y - now_yaw)))
         for rise in rises:
             above_z = z_low + rise
             if above_z < FLOOR_Z_M - 1e-9:      # never wait lower than this over the mat
@@ -924,6 +967,8 @@ class ArmNode:
                     poses, seed, why = [], start, None
                     for z in heights:
                         angles, why = self.mover.solve_tcp((xy[0], xy[1], z), yaw, seed)
+                        if angles is not None and why is None and poses:      # the first one may turn the wrist
+                            why = swing_problem(seed, angles, MAX_SWING_RAD)
                         if angles is None or why is not None:
                             break
                         poses.append(angles)
@@ -1010,22 +1055,18 @@ class ArmNode:
 
     def _home_steps(self, after: list[float] | None = None) -> list[tuple[str, object]]:
         """Up to CLEAR_Z_M where it is, across that high to above the home spot (beside the arm, off the mat),
-        then slowly down: going straight there drags the gripper over the mat. Already at home: just the slow
-        last bit. after: the angles the moves planned before this end at (the put-down)."""
+        turn the wrist up there, then straight down as the arm lies at home. Already at home: just the slow last
+        bit. after: the angles the moves planned before this end at (the put-down). If no high way solves: rise
+        where it is, then over to the top of that same line; failing that through upright."""
         home = "home" if "home" in self.poses else "rest"
         home = self._lifted(home)
         if self._near(home) and after is None:
             return [("slow_pose", home)]
         hx, hy, _ = self.mover.tcp(self.poses[home])
         try:
-            down = self._down_as_it_lies(home)
-        except StopMove as e:
-            down = None                 # no way down turned as it lies: only through upright, as before
-            print(f"  home: {e}: through upright", flush=True)
-        try:
-            if down is not None:
-                route, end = self._high_route((hx, hy), start=after, tag="_xr")
-                return route + down + [("slow_pose", home)]
+            route, end = self._high_route((hx, hy), start=after, tag="_xr")
+            down = self._home_line(home, self.mover.tcp(end)[2], end)
+            return route + down + [("slow_pose", home)]
         except StopMove as e:
             print(f"  home: {e}: the lower way", flush=True)
         try:
@@ -1037,20 +1078,10 @@ class ArmNode:
                 print(f"  home: {e}: straight up to upright instead", flush=True)
                 return [("pose", "upright"), ("slow_pose", home)]
             raise
-        # across to above home in one joint move: only if the jaw tips stay up (FLOOR_Z_M over the mat) all the way
-        floor = min(self.mover.tcp(start)[2], FLOOR_Z_M) - 0.002
-        for top in (LIFT_Z_M if down is not None else ()):
-            angles, why = self.mover.solve_tcp((hx, hy, top), self._wrist_yaw(self.poses[home]), self.poses[home])
-            if angles is None or why is not None:
-                continue
-            angles[7] = self.poses[home][7]
-            if self._lowest_on(start, angles) < floor or self.mover.segment_problem(start, angles) is not None:
-                continue
-            self.poses["_above_home"] = angles
-            # Sun 6 Dec 06:35: straight down from here into rest turned the wrist 139 deg near the table and the
-            # jaws touched the mat: turn up high, then straight down as the arm lies at home
-            return route + [("pose", "_above_home")] + down + [("slow_pose", home)]
-        # can't: the old way, through upright
+        try:
+            return route + self._home_line(home, LIFT_Z_M[0], start) + [("slow_pose", home)]
+        except StopMove as e:
+            print(f"  home: {e}: through upright", flush=True)
         return route + ([("pose", "upright")] if "upright" in self.poses else []) + [("slow_pose", home)]
 
     def _lifted(self, home: str) -> str:
@@ -1066,23 +1097,36 @@ class ArmNode:
         self.poses["_home_up"] = angles
         return "_home_up"
 
-    def _down_as_it_lies(self, home: str) -> list[tuple[str, object]]:
-        """A home pose not pointing down (rest lies on its side): straight down onto it from TURN_Z_M as it lies
-        there, so the wrist turns high up and not near the table (Sun 6 Dec). Pointing down: nothing to add."""
-        if self.mover.points_down(self.poses[home]):
-            return []
+    def _home_line(self, home: str, top: float, start: list[float]) -> list[tuple[str, object]]:
+        """Straight down onto home as the arm lies there, from as near top as solves (waypoints LINE_STEP_M apart,
+        solved from home upwards so they end in the taught arrangement): the wrist turns up high, in the one move
+        from start to the line's top, never near the table (Sun 6 Dec 06:35 the jaws touched the mat turning low).
+        StopMove if that first move would dip the jaw tips below FLOOR_Z_M or hit something."""
         hx, hy, hz = self.mover.tcp(self.poses[home])
         seed, ups = self.poses[home], []
-        for h in list(reversed(_line(TURN_Z_M, hz)))[1:]:        # from home up, as the arm lies there
+        for h in list(reversed(_line(max(top, hz), hz)))[1:]:        # from home up, as the arm lies there
             angles, why = self.mover.solve_like((hx, hy, h), self.poses[home], seed)
+            if angles is not None and why is None:
+                why = swing_problem(seed, angles, MAX_SWING_RAD)
             if angles is None or why is not None:
-                raise StopMove(f"can't come down to home turned as it lies: {why}")
+                break                            # as high as it solves
+            angles[7] = self.poses[home][7]
             ups.append(angles)
             seed = angles
+        first = ups[-1] if ups else self.poses[home]
+        floor = min(self.mover.tcp(start)[2], FLOOR_Z_M) - 0.002
+        if self._lowest_on(start, first) < floor:
+            raise StopMove(f"the way over to home dips below {floor * 1000:.0f} mm")
+        why = self.mover.segment_problem(list(start), list(first))
+        if why is not None:
+            raise StopMove(f"the way over to home: {why}")
+        if ups and swing_problem(start, ups[-1], math.radians(2)) is None:
+            ups.pop()                            # already there (the way across ended right at its top)
         down = []
-        for i, angles in enumerate(reversed(ups)):              # then down that line
+        for i, angles in enumerate(reversed(ups)):              # then down that line, slowly near the table
             self.poses[f"_xrd{i}"] = angles
-            down.append(("slow_pose", f"_xrd{i}"))
+            z = self.mover.tcp(angles)[2]
+            down.append(("pose" if z > TURN_Z_M + 1e-6 else "slow_pose", f"_xrd{i}"))
         return down
 
     def _lowest_on(self, a: list[float], b: list[float], n: int = 40) -> float:

@@ -71,23 +71,33 @@ def test_no_move_without_safety():
     async def go():
         node, mover, pub = make()
         await run_cmd(node, {"action": "home"})
-        assert node.result == "fail" and not [e for e in mover.log if e[0] != "solve"]
+        assert node.result == "fail" and not [e for e in mover.log if not e[0].startswith("solve")]
         assert pub[-1][1]["result"] == "fail" and pub[-1][1]["busy"] is False
     asyncio.run(go())
 
 
 def test_home_moves_to_rest():
     async def go():
-        node, mover, _ = make(move_time_s=0.05)   # both moves inside one fresh safety message
+        node, mover, _ = make(move_time_s=0.02)
         safety(node, "RUN")
-        await run_cmd(node, {"action": "home"})
-        assert node.result == "ok"
+        while True:
+            safety(node, "RUN")
+            if not node.busy and node.result:
+                break
+            if not node.busy:
+                node.on_message("arm/cmd", b'{"action": "home"}')
+            await asyncio.sleep(0.01)
+        assert node.result == "ok", node.reason
         moves = [e for e in mover.log if e[0] == "move"]
-        # across at 15 cm to above the rest spot, then a bit slower down to rest
         speeds = [m[2] for m in moves]
         assert speeds[-1] == int(NORMAL_SPEED * HOME_DOWN_FACTOR) and set(speeds[:-1]) == {NORMAL_SPEED}
-        assert all(m[1][3] == pytest.approx(0.15) for m in moves[:-1])
-        assert [moves[-2][1][k] for k in (1, 2, 3)] == pytest.approx([0.1, 0.1, 0.15])
+        # across at 15 cm to above the rest spot, the wrist turns as at rest up there, then straight down
+        top = next(i for i, m in enumerate(moves) if [m[1][k] for k in (1, 2)] == pytest.approx([0.1, 0.1]))
+        assert all(m[1][3] == pytest.approx(0.15) for m in moves[:top + 1])
+        assert moves[top + 1][1][3] == pytest.approx(0.15) and moves[top + 1][1][4] == POSES["rest"][3]
+        down = [m[1][3] for m in moves[top + 1:-1]]
+        assert down == sorted(down, reverse=True)
+        assert all([m[1][k] for k in (1, 2)] == pytest.approx([0.1, 0.1]) for m in moves[top:-1])
         assert moves[-1][1][1] == POSES["rest"][0] and sorted(moves[-1][1]) == [1, 2, 3, 4, 5, 6, 7]
     asyncio.run(go())
 
