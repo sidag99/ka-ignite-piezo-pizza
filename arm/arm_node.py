@@ -100,6 +100,9 @@ TRANSIT_Z_M = (0.15, 0.12, 0.10, 0.09, 0.08, 0.07)  # cross over to the tool thi
                           # Gripper pointing down, the real arm reaches ~90 mm up at 18 cm out, ~58 mm at 21 cm
                           # (offline check, Sun 6 Dec): from upright the tool point only comes down to this height
                           # at the very end of the swing, and the line down stays within 1 mm of the vertical
+THIN_TOL_M = 0.006         # a run of planned waypoints is merged where one synced joint move stays this close to
+THIN_TOL_LOW_M = 0.002     # the planned route (this close where it comes within THIN_LOW_Z_M of the table): each
+THIN_LOW_Z_M = 0.06        # waypoint slows the servos down; fewer of them = smoother and quicker, same route
 LINE_STEP_M = 0.02        # the straight line down and back up is waypoints this far apart (one joint move
                           # between two of them bends off the line by only a mm or so)
 # No stop at upright between moves (Sun 6 Dec, the user: "hover above enough to not knock the tools around"):
@@ -134,6 +137,8 @@ GRIP_RELIEVE = 0.005      # after a stalled close, back off this little so the s
                           # let go of the tool and parts slipped out on the way up (Sun 6 Dec)
 # Piezo pad in the fixed jaw (B, gripper/piezo): delicate tools stop closing on contact.
 PIEZO_MAX_AGE_S = 1.0        # no gripper/piezo for this long = piezo Pico off: close as before
+USE_PIEZO = False            # Sun 6 Dec 06:40, the user: ignore the piezo for now (it fired on nothing on a pencil):
+                             # delicate tools close until the jaws stall like the rest. True = stop on contact again
 PIEZO_IGNORE_S = 0.15        # contact this soon after the close starts = the jaw's own start jerk
 DELICATE_CLOSE_FACTOR = 0.4  # delicate tools close at 40 % speed: less overshoot after the contact
 DELICATE_SQUEEZE = 0.02      # after contact, close this much more (0-1 open), just enough to hold
@@ -148,10 +153,15 @@ AIM_MAX_M = 0.04          # more than this from where vision said: not the tool,
 AIM_SETTLE_S = 0.5        # after arriving, only frames from this much later (camera 5 Hz + lag)
 AIM_WAIT_S = 2.0
 TWO_ARMED = {"cutter", "tool3", "forceps"}   # grip one handle, not both (both: the jaws ride on the splayed pair, it slips)
-ARM_SHIFT_M = (0.035, 0.05)   # look this far from the tool's middle (vision's rectangle centre) along it, either
-                          # way, for the end where the two handles lie apart; further out if they are seen too close
-ARM_GAP_PX = 120          # the handle strips at least this far apart (~40 mm at 0.33 mm/px): the jaws open 39 mm, so
-                          # centred on one handle the pads' outsides stay clear of the other
+TOOL_LENGTH_M = {"cutter": 0.129, "forceps": 0.124, "tool3": 0.128}   # vision/mac/refs/overhead/sizes.json
+ARM_SHIFT_FRAC = (0.25, 0.30)  # look this share of the tool's length from its middle (vision's rectangle centre)
+                          # along it, either way, for the end where the two handles lie apart; a little further out
+                          # if they are seen too close. 0.25 = the middle of a handle (cutter: 32 mm out, 32 mm from
+                          # the handle end); 0.30 still 26 mm from it. Sun 6 Dec: 50 mm out gripped the cutter by its
+                          # very end, the middle by the metal joint (the user: unsafe)
+ARM_GAP_PX = 100          # the handle strips at least this far apart (~33 mm at 0.33 mm/px): the jaws open 39 mm, so
+                          # centred on one handle (~10 mm wide) the pads clear the other by ~5 mm (06:21: the cutter's
+                          # handles 111 px apart at 35 mm out sent the jaws out to the very end at 50 mm)
 HOLD_KEEP_FRAC = 0.6       # after the lift the tool must still look this wide (gripper/aim near_px) as right after the
                           # close, else it fell: held screwdriver 75 px, the same lying 50 mm below the jaws 31-42 px
 SQUEEZE_TEST = 0.06       # after the lift, ask the jaws this much tighter: a tool stops them at once
@@ -510,7 +520,7 @@ class StationMover:
 
 class FakeMover:
     """Stands in for the arm: tests and --fake-arm dry runs."""
-
+    thin_routes = False    # its tool point is linear in the angles: every line would merge into one move
     def __init__(self, move_time_s: float = 0.5, verbose: bool = False):
         self.angles = [0.0] * 8
         self.move_time_s, self.verbose = move_time_s, verbose
@@ -613,6 +623,16 @@ class FakeMover:
         self._held.set()
 
 
+POSE_KINDS = ("pose", "slow_pose", "approach", "dance_pose", "dance_climb")
+
+
+def _dist_to_segment(x, s, e) -> float:
+    d = [e[i] - s[i] for i in range(3)]
+    n = sum(v * v for v in d)
+    t = 0.0 if n < 1e-12 else max(0.0, min(1.0, sum((x[i] - s[i]) * d[i] for i in range(3)) / n))
+    return math.dist(x, [s[i] + t * d[i] for i in range(3)])
+
+
 def _line(top: float, bottom: float) -> list[float]:
     """Heights from top down to bottom (both in), evenly, at most LINE_STEP_M apart."""
     if top - bottom < 1e-6:
@@ -639,7 +659,8 @@ def load_poses(path: Path = POSES_FILE) -> dict[str, list[float]]:
 
 class ArmNode:
     def __init__(self, mover, poses: dict[str, list[float]], publish, clock=time.monotonic, allow_goto: bool = False,
-                 base: dict | None = None, drop_spot: dict | None = None, delicate_tools: set[str] | None = None):
+                 base: dict | None = None, drop_spot: dict | None = None, delicate_tools: set[str] | None = None,
+                 use_piezo: bool = USE_PIEZO):
         self.mover, self.poses, self.publish, self.clock = mover, poses, publish, clock
         self.taught = set(poses)    # poses.json names; planned waypoints are added to self.poses later
         # rest/upright were recorded with the jaws at 0.012, well past where they meet (~0.18): every home
@@ -658,10 +679,12 @@ class ArmNode:
         self.reason: str | None = None  # for the log; not part of arm/status
         self._task: asyncio.Task | None = None
         self.delicate_tools = set(delicate_tools or ())
+        self.use_piezo = use_piezo
         self.delicate = False                 # the pick in progress is a delicate tool
         self.lines: dict[str, tuple[list[str], list[str]]] = {}   # _pick/_place: waypoint names (high part, slow part)
         self.line_top: dict[str, float] = {}
         self.piezo_seen_at: float | None = None
+        self.arm_tool: str | None = None      # the two-armed tool _find_arm looks for (its length)
         self.aim_one_arm = False              # aim at the tool strip nearest the jaws' middle (one handle)
         self.hold_ref: int | None = None      # gripper/aim near_px right after the jaws closed on a tool
         self.aim: dict | None = None          # newest gripper/aim and when it came
@@ -905,6 +928,7 @@ class ArmNode:
         self.aim_one_arm = False
         if cmd.get("aim", True):            # hover_at "aim": false = stop where asked (measuring the arm itself)
             if cmd.get("tool") in TWO_ARMED:
+                self.arm_tool = cmd.get("tool")
                 steps.append(("find_arm", "_pick"))
             steps.append(("aim", "_pick"))
         if hover:
@@ -950,25 +974,18 @@ class ArmNode:
             return [("slow_pose", home)]
         hx, hy, _ = self.mover.tcp(self.poses[home])
         try:
-            route, end = self._high_route((hx, hy), start=after, tag="_xr")
-            down = []
-            if not self.mover.points_down(self.poses[home]):   # turn high, then straight down as it will lie
-                hz = self.mover.tcp(self.poses[home])[2]
-                seed, ups = self.poses[home], []
-                for h in list(reversed(_line(TURN_Z_M, hz)))[1:]:        # from home up, as the arm lies there
-                    angles, why = self.mover.solve_like((hx, hy, h), self.poses[home], seed)
-                    if angles is None or why is not None:
-                        raise StopMove(f"can't come down to home turned as it lies: {why}")
-                    ups.append(angles)
-                    seed = angles
-                for i, angles in enumerate(reversed(ups)):              # then down that line
-                    self.poses[f"_xrd{i}"] = angles
-                    down.append(("slow_pose", f"_xrd{i}"))
-            return route + down + [("slow_pose", home)]
+            down = self._down_as_it_lies(home)
+        except StopMove as e:
+            down = None                 # no way down turned as it lies: only through upright, as before
+            print(f"  home: {e}: through upright", flush=True)
+        try:
+            if down is not None:
+                route, end = self._high_route((hx, hy), start=after, tag="_xr")
+                return route + down + [("slow_pose", home)]
         except StopMove as e:
             print(f"  home: {e}: the lower way", flush=True)
         try:
-            route = [] if after is not None else self._rise()[0]
+            route, start = ([], list(after)) if after is not None else self._rise()
         except StopMove as e:
             # lying where nothing solves (on its side at the mat's far edge after the jaws touched down, Sun 6 Dec
             # 06:22): straight to upright in joint space, if that way only lifts the jaws, then down the old way
@@ -976,14 +993,44 @@ class ArmNode:
                 print(f"  home: {e}: straight up to upright instead", flush=True)
                 return [("pose", "upright"), ("slow_pose", home)]
             raise
-        for top in LIFT_Z_M:
+        # across to above home in one joint move: only if the jaw tips stay up (FLOOR_Z_M over the mat) all the way
+        floor = min(self.mover.tcp(start)[2], FLOOR_Z_M) - 0.002
+        for top in (LIFT_Z_M if down is not None else ()):
             angles, why = self.mover.solve_tcp((hx, hy, top), self._wrist_yaw(self.poses[home]), self.poses[home])
-            if angles is not None and why is None:
-                angles[7] = self.poses[home][7]
-                self.poses["_above_home"] = angles
-                return route + [("pose", "_above_home"), ("slow_pose", home)]
-        # can't solve above home: the old way, through upright
+            if angles is None or why is not None:
+                continue
+            angles[7] = self.poses[home][7]
+            if self._lowest_on(start, angles) < floor or self.mover.segment_problem(start, angles) is not None:
+                continue
+            self.poses["_above_home"] = angles
+            # Sun 6 Dec 06:35: straight down from here into rest turned the wrist 139 deg near the table and the
+            # jaws touched the mat: turn up high, then straight down as the arm lies at home
+            return route + [("pose", "_above_home")] + down + [("slow_pose", home)]
+        # can't: the old way, through upright
         return route + ([("pose", "upright")] if "upright" in self.poses else []) + [("slow_pose", home)]
+
+    def _down_as_it_lies(self, home: str) -> list[tuple[str, object]]:
+        """A home pose not pointing down (rest lies on its side): straight down onto it from TURN_Z_M as it lies
+        there, so the wrist turns high up and not near the table (Sun 6 Dec). Pointing down: nothing to add."""
+        if self.mover.points_down(self.poses[home]):
+            return []
+        hx, hy, hz = self.mover.tcp(self.poses[home])
+        seed, ups = self.poses[home], []
+        for h in list(reversed(_line(TURN_Z_M, hz)))[1:]:        # from home up, as the arm lies there
+            angles, why = self.mover.solve_like((hx, hy, h), self.poses[home], seed)
+            if angles is None or why is not None:
+                raise StopMove(f"can't come down to home turned as it lies: {why}")
+            ups.append(angles)
+            seed = angles
+        down = []
+        for i, angles in enumerate(reversed(ups)):              # then down that line
+            self.poses[f"_xrd{i}"] = angles
+            down.append(("slow_pose", f"_xrd{i}"))
+        return down
+
+    def _lowest_on(self, a: list[float], b: list[float], n: int = 40) -> float:
+        """The lowest the tool point goes on the straight joint path a -> b (what a synced move follows)."""
+        return min(self.mover.tcp([p + (q - p) * t / n for p, q in zip(a, b)])[2] for t in range(n + 1))
 
     def _lifts_to(self, name: str) -> bool:
         """The straight joint path from here to the pose never takes the jaw tips lower than they are, and is clear."""
@@ -1063,12 +1110,72 @@ class ArmNode:
 
     async def _steps(self, steps: list[tuple[str, object]], slow_asked: bool) -> None:
         """Run steps in order. A planned waypoint (not a taught pose) followed by another pose is only passed
-        through (VIA_TOL_STEPS): the arm flows along a route and settles at its end."""
-        for i, (kind, arg) in enumerate(steps):
+        through (VIA_TOL_STEPS): the arm flows along a route and settles at its end. Each run of planned
+        waypoints is first thinned (_thin) from where it starts."""
+        steps = self._thinned(list(steps))     # before anything moves: thinning blocks the loop ~1 s
+        for i in range(len(steps)):
+            kind, arg = steps[i]
             nxt = steps[i + 1][0] if i + 1 < len(steps) else None
-            via = (kind in ("pose", "slow_pose") and nxt in ("pose", "slow_pose")
-                   and isinstance(arg, str) and arg not in self.taught)
+            via = (isinstance(arg, str) and arg not in self.taught
+                   and ((kind in ("pose", "slow_pose") and nxt in ("pose", "slow_pose"))
+                        or (kind == "approach" and nxt == "approach")))
             await self._step(kind, arg, slow_asked, via=via)
+
+    def _thinned(self, steps: list[tuple[str, object]]) -> list[tuple[str, object]]:
+        """Each run of planned waypoints of one kind, thinned from the pose before it (from where the arm is,
+        for a run first in the list; a run after a non-move step, say "aim", stays as it is: its start is not
+        known yet). Runs while the arm stands still: the safety watch can't run while this computes."""
+        if not getattr(self.mover, "thin_routes", True):
+            return steps
+        out, i = [], 0
+        while i < len(steps):
+            k = i
+            if self._planned(*steps[i]):
+                while k + 1 < len(steps) and steps[k + 1][0] == steps[i][0] and self._planned(*steps[k + 1]):
+                    k += 1
+                moves = [st for st in out if st[0] not in ("grip", "jaw")]     # the jaws alone don't move the arm
+                prev = moves[-1] if moves else None
+                if prev is None:
+                    anchor = self.mover.current()
+                elif prev[0] in POSE_KINDS and prev[1] in self.poses:
+                    anchor = list(self.poses[prev[1]])
+                else:
+                    anchor = None
+                if anchor is not None:
+                    out += self._thin(anchor, steps[i:k + 1])
+                    i = k + 1
+                    continue
+            out += steps[i:k + 1]
+            i = k + 1
+        return out
+
+    def _planned(self, kind: str, arg) -> bool:
+        return (kind in ("pose", "slow_pose", "approach") and isinstance(arg, str) and arg.startswith("_")
+                and arg not in self.taught and arg in self.poses)
+
+    def _thin(self, anchor: list[float], run: list[tuple[str, object]]) -> list[tuple[str, object]]:
+        """Drop waypoints of a run (same kind, planned) where the straight joint move from the last one kept
+        (anchor first) to a later one stays within THIN_TOL_M of the route through the ones between, and is
+        clear (limits, collisions). The last one always stays."""
+        pts = [self.mover.tcp(self.poses[a]) for _, a in run]
+        out, a, p = [], anchor, 0
+        while p < len(run):
+            q = len(run) - 1
+            while q > p and not self._follows(a, run, pts, p, q):
+                q -= 1
+            out.append(run[q])
+            a, p = self.poses[run[q][1]], q + 1
+        return out
+
+    def _follows(self, a: list[float], run, pts, p: int, q: int) -> bool:
+        route = [self.mover.tcp(a)] + pts[p:q + 1]
+        tol = THIN_TOL_LOW_M if min(r[2] for r in route) < THIN_LOW_Z_M else THIN_TOL_M
+        b = self.poses[run[q][1]]
+        for t in range(1, 20):
+            x = self.mover.tcp([u + (v - u) * t / 20 for u, v in zip(a, b)])
+            if min(_dist_to_segment(x, s, e) for s, e in zip(route, route[1:])) > tol:
+                return False
+        return self.mover.segment_problem(a, b) is None
 
     async def _step(self, kind: str, arg, slow_asked: bool, via: bool = False) -> None:
         if not self.gate.allows(self.clock()):
@@ -1092,8 +1199,7 @@ class ArmNode:
             await self._check_held()
             return
         if kind == "descend":      # the slow part of the line, as (re)solved by the aim
-            for n in self.lines[arg][1]:
-                await self._step("approach", n, slow_asked)
+            await self._steps([("approach", n) for n in self.lines[arg][1]], slow_asked)
             return
         if kind == "ascend":
             await self._steps(self._up_steps(arg), slow_asked)
@@ -1205,20 +1311,31 @@ class ArmNode:
         """Close the jaws on the tool. They stop short ("stalled") on a tool; closing all the way means they
         missed: open, go back up, come down again and try once more (A13), then fail."""
         for attempt in (1, 2):
-            if self.delicate and self.piezo_alive():
-                status = await self._close_delicate(slow_asked)
+            if self.delicate and self.use_piezo and self.piezo_alive():
+                status = None
+                for _ in range(2):
+                    status = await self._close_delicate(slow_asked)
+                    opening = self.mover.gripper_fraction()
+                    if status != "contact" or opening < GRIP_EMPTY_BELOW:
+                        break
+                    if await self._contact_holds(opening, slow_asked):
+                        # the pad felt it and the jaws stop on it: hold it just firmly enough, no stall
+                        print(f"  gripped gently on piezo contact (jaws at {opening:.2f})", flush=True)
+                        self.hold_ref = await self._fresh_near(self.clock())
+                        return
+                    # Sun 6 Dec 06:35: contact with the jaws at 0.75 on a pencil (~0.3): the pad fired on
+                    # nothing, the pick lifted empty jaws
+                    print(f"  piezo contact at {opening:.2f} but the jaws close freely past it: not the tool,"
+                          " closing on", flush=True)
+                    status = None
+                if status is None:   # the pad keeps firing on nothing: close until the jaws stall on the tool
+                    status = await self._drive({8: self.mover.gripper_angle(GRIP_CLOSE_TARGET)}, slow_asked,
+                                               DELICATE_CLOSE_FACTOR)
             else:
-                if self.delicate:
+                if self.delicate and self.use_piezo:
                     print("  delicate tool but no gripper/piezo: closing until it stalls", flush=True)
                 status = await self._drive({8: self.mover.gripper_angle(GRIP_CLOSE_TARGET)}, slow_asked)
             opening = self.mover.gripper_fraction()
-            if status == "contact" and opening >= GRIP_EMPTY_BELOW:
-                # the pad felt it: squeeze only a little, no stall, no ease-off needed
-                await self._drive({8: self.mover.gripper_angle(max(opening - DELICATE_SQUEEZE, GRIP_SHUT))},
-                                  slow_asked, DELICATE_CLOSE_FACTOR)
-                print(f"  gripped gently on piezo contact (jaws at {opening:.2f})", flush=True)
-                self.hold_ref = await self._fresh_near(self.clock())
-                return
             if status in ("stalled", "timeout") and opening >= GRIP_EMPTY_BELOW:
                 # holding: ease off a little so the servo doesn't strain against the handle. "timeout": the servo
                 # stopped on the handle without reporting a stall (Sun 6 Dec 02:50: jaws at 0.47 on the screwdriver)
@@ -1233,11 +1350,20 @@ class ArmNode:
                 raise StopMove("nothing in the jaws after 2 tries")
             await self._step("grip", GRIP_OPEN, slow_asked)
             low = self.lines[name][1]
-            for n in reversed([f"{name}_above"] + low[:-1]):     # straight up to _above
-                await self._step("pose", n, slow_asked)
+            await self._steps([("pose", n) for n in reversed([f"{name}_above"] + low[:-1])], slow_asked)
             await self._aim(name, slow_asked)                    # look again: the close may have nudged it
-            for n in self.lines[name][1]:                        # and straight down again
-                await self._step("approach", n, slow_asked)
+            await self._steps([("approach", n) for n in self.lines[name][1]], slow_asked)   # straight down again
+
+    async def _contact_holds(self, opening: float, slow_asked: bool) -> bool:
+        """After a piezo contact, before lifting: ask the jaws SQUEEZE_TEST tighter. A tool stops them at once;
+        closing freely past SQUEEZE_FREE = the pad fired on nothing. Held: settle just DELICATE_SQUEEZE in."""
+        await self._drive({8: self.mover.gripper_angle(max(opening - SQUEEZE_TEST, GRIP_SHUT))},
+                          slow_asked, DELICATE_CLOSE_FACTOR)
+        if opening - self.mover.gripper_fraction() >= SQUEEZE_FREE:
+            return False
+        await self._drive({8: self.mover.gripper_angle(max(opening - DELICATE_SQUEEZE, GRIP_SHUT))},
+                          slow_asked, DELICATE_CLOSE_FACTOR)
+        return True
 
     async def _fresh_near(self, arrived: float) -> int | None:
         """gripper/aim near_px from a frame at least AIM_SETTLE_S after arriving; None if there's none."""
@@ -1256,12 +1382,13 @@ class ArmNode:
 
     async def _find_arm(self, name: str, slow_asked: bool) -> None:
         """Pliers, cutters: vision gives the middle of the tool and its axis, not which end the handles are. Look
-        ARM_SHIFT_M along the tool each way from above; where the gripper camera sees two strips well apart
+        ARM_SHIFT_FRAC of its length along it each way from above (the middle of a handle); where the gripper camera sees two strips well apart
         (the handles), stay there and let the aim centre the jaws on the one nearest the middle: one handle in
         the jaws. Neither end: back over the middle and grip there as for any tool."""
         x0, y0, z_low, rise, yaw = self.line_at[name]
         ax, ay = -math.sin(yaw), math.cos(yaw)              # along the tool (the jaws close across it)
-        looks = [(sign, ARM_SHIFT_M[0]) for sign in (1.0, -1.0)]
+        shifts = [f * TOOL_LENGTH_M.get(self.arm_tool or "", 0.128) for f in ARM_SHIFT_FRAC]
+        looks = [(sign, shifts[0]) for sign in (1.0, -1.0)]
         while looks:
             sign, shift = looks.pop(0)
             d = sign * shift
@@ -1284,7 +1411,7 @@ class ArmNode:
                 self.aim_one_arm = True
                 return
             if len(groups) >= 2:          # the handle end, but they're still close: further out, this end only
-                looks = [(sign, s) for s in ARM_SHIFT_M if s > shift][:1]
+                looks = [(sign, s) for s in shifts if s > shift][:1]
         print("  one handle: no end with two handles apart: gripping the middle", flush=True)
         self._solve_down(name, (x0, y0), z_low, [yaw], self.mover.current(), rises=(rise,))
         await asyncio.sleep(0.15)
@@ -1414,7 +1541,8 @@ async def main() -> None:
     base, drop = load_arm_base(), load_drop_spot()
     node = ArmNode(mover, load_poses(), publish, allow_goto=args.allow_goto, base=base, drop_spot=drop,
                    delicate_tools=load_delicate_tools())
-    print("delicate tools (stop on piezo contact):", ", ".join(sorted(node.delicate_tools)) or "none")
+    print("delicate tools (stop on piezo contact):", ", ".join(sorted(node.delicate_tools)) or "none",
+          "" if node.use_piezo else "(piezo ignored: USE_PIEZO off, they close until the jaws stall)")
     print("arm base on the mat:", base or "NOT MEASURED (A7): pick_at will fail",
           "| drop spot:", drop or "not measured: place_in_holder will fail")
     client.on_connect = lambda c, *_: c.subscribe([("safety/state", 0), ("arm/cmd", 1), ("gripper/piezo", 0), ("gripper/aim", 0)])

@@ -528,3 +528,27 @@ def test_every_motor_arrives_together():
     assert cmds[1].sync_write.address == R.ADDR_GOAL_SPEED and cmds[2].sync_write.address == R.ADDR_ACCEL
     assert speed == {1: 500, 2: 125, 3: arm_node.MIN_SYNC_SPEED}
     assert accel == {1: 40, 2: 10, 3: 1}
+
+
+def test_thin_keeps_corners_and_drops_waypoints_on_a_straight_line():
+    # a straight line up (5 waypoints) then across (3): one move up, one across; the corner stays
+    node, mover, _ = make()
+    mover.thin_routes = True
+    up = [[0.15, 0.0, 0.02 + 0.02 * i] + [0.0] * 5 for i in range(1, 6)]          # to 120 mm
+    across = [[0.15, 0.04 * i, 0.12] + [0.0] * 5 for i in range(1, 4)]
+    for i, a in enumerate(up + across):
+        node.poses[f"_w{i}"] = a
+    steps = [("pose", f"_w{i}") for i in range(8)]
+    out = node._thin([0.15, 0.0, 0.02] + [0.0] * 5, steps)
+    assert out == [("pose", "_w4"), ("pose", "_w7")]
+
+
+def test_thin_keeps_waypoints_where_one_move_would_bend_off_the_route():
+    node, mover, _ = make()
+    mover.tcp = lambda a: [a[0], a[1], a[2] - 1.0 * a[3] * (1 - a[3])]   # joint 4 halfway bends the tip down
+    pts = [[0.15, 0.0, 0.08, t] + [0.0] * 4 for t in (0.25, 0.5, 0.75, 1.0)]
+    for i, a in enumerate(pts):
+        a[2] += 1.0 * a[3] * (1 - a[3])          # waypoints on the straight level line z = 80 mm
+        node.poses[f"_b{i}"] = a
+    out = node._thin([0.15, 0.0, 0.08, 0.0] + [0.0] * 4, [("pose", f"_b{i}") for i in range(4)])
+    assert len(out) == 4                          # each joint move between them dips more than THIN_TOL_M

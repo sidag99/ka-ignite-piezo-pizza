@@ -6,16 +6,16 @@ import time
 
 import pytest
 
-from arm_node import DELICATE_SQUEEZE, GRIP_OPEN, GRIP_RELIEVE, ArmNode, FakeMover, load_delicate_tools
+from arm_node import DELICATE_SQUEEZE, GRIP_OPEN, GRIP_RELIEVE, SQUEEZE_TEST, ArmNode, FakeMover, load_delicate_tools
 
 BASE = {"x_mm": 300.0, "y_mm": -50.0, "yaw_deg": 90.0}
 POSES = {"rest": [0.1] * 8, "upright": [0.5] * 8, "handover": [0.2] * 8}
 
 
-def make(delicate=("lip_balm",)):
+def make(delicate=("lip_balm",), use_piezo=True):
     mover = FakeMover(move_time_s=0.4)       # slow enough to touch the jaws mid-close
     node = ArmNode(mover, dict(POSES), lambda *a: None, clock=time.monotonic, base=BASE,
-                   delicate_tools=set(delicate))
+                   delicate_tools=set(delicate), use_piezo=use_piezo)
     return node, mover
 
 
@@ -58,7 +58,9 @@ def test_delicate_tool_stops_on_contact():
         assert mover.log[i + 1] == ("hold",)              # stopped on the contact
         squeeze = mover.log[i + 2]
         assert squeeze[0] == "move" and set(squeeze[1]) == {8}
-        assert squeeze[1][8] == mover.gripper_angle(GRIP_OPEN - DELICATE_SQUEEZE)   # a little more, no stall
+        assert squeeze[1][8] == mover.gripper_angle(GRIP_OPEN - SQUEEZE_TEST)    # is it really the tool?
+        settle = mover.log[i + 3]
+        assert settle[1][8] == mover.gripper_angle(GRIP_OPEN - DELICATE_SQUEEZE)  # yes: a little in, no stall
         assert len([e for e in mover.log if is_close(e)]) == 1
     asyncio.run(go())
 
@@ -110,9 +112,9 @@ def test_delicate_tools_from_limits_json(tmp_path):
     assert load_delicate_tools(tmp_path / "missing.json") == set()
 
 
-def test_piezo_firing_on_nothing_is_caught_by_the_squeeze_after_the_lift():
-    # the pad is a fail-safe, not a perfect sensor: a false contact stops the jaws on nothing; the squeeze after
-    # the lift then closes freely and the pick fails instead of reporting a tool it doesn't hold
+def test_piezo_firing_on_nothing_is_caught():
+    # the pad is a fail-safe, not a perfect sensor: a false contact stops the jaws on nothing. The squeeze right
+    # after it closes freely, so the jaws close on; with nothing there at all the pick fails, never reports a tool
     async def go():
         node, mover = make()
         task = asyncio.ensure_future(run(node, mover, pick("lip_balm"), contact_after_s=0.25))
@@ -122,4 +124,14 @@ def test_piezo_firing_on_nothing_is_caught_by_the_squeeze_after_the_lift():
             await asyncio.sleep(0.005)
         await task
         assert node.result == "fail" and "closed freely" in node.reason
+    asyncio.run(go())
+
+
+def test_piezo_off_closes_delicate_tools_until_they_stall():
+    async def go():
+        node, mover = make(use_piezo=False)
+        await run(node, mover, pick("lip_balm"), contact_after_s=0.25)
+        assert node.result == "ok"
+        assert ("hold",) not in mover.log
+        assert mover.gripper_fraction() == pytest.approx(0.25 + GRIP_RELIEVE)
     asyncio.run(go())

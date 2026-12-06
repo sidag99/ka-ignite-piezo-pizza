@@ -381,7 +381,7 @@ def test_cutter_is_gripped_by_one_handle_at_the_end_where_they_lie_apart(monkeyp
         await run_over(node, mover, pick_cutter(), cutter(0.02))
         assert node.result == "ok", node.reason
         down = node.poses["_pick_down"]
-        assert down[1] == pytest.approx(0.035)                           # along the tool, toward the handles
+        assert down[1] == pytest.approx(0.25 * 0.129)    # along the tool, toward the handles: the middle of one
         assert abs(down[0] - 0.150) == pytest.approx(0.022, abs=0.004)  # on one handle, not between them
     asyncio.run(go())
 
@@ -394,7 +394,7 @@ def test_cutter_handles_the_other_way_are_found_on_the_second_look(monkeypatch):
         await run_over(node, mover, pick_cutter(), cutter(0.02, side=-1.0))
         assert node.result == "ok", node.reason
         down = node.poses["_pick_down"]
-        assert down[1] == pytest.approx(-0.035)
+        assert down[1] == pytest.approx(-0.25 * 0.129)
         assert abs(down[0] - 0.150) == pytest.approx(0.022, abs=0.004)
     asyncio.run(go())
 
@@ -404,10 +404,10 @@ def test_handles_seen_too_close_look_further_out(monkeypatch):
     monkeypatch.setattr(arm_node, "AIM_SETTLE_S", 0.05)
     async def go():
         node, mover = make()
-        await run_over(node, mover, pick_cutter(), cutter(0.02, half_gap=lambda d: 0.015 if d < 0.045 else 0.024))
+        await run_over(node, mover, pick_cutter(), cutter(0.02, half_gap=lambda d: 0.015 if d < 0.035 else 0.024))
         assert node.result == "ok", node.reason
         down = node.poses["_pick_down"]
-        assert down[1] == pytest.approx(0.05)
+        assert down[1] == pytest.approx(0.30 * 0.129)    # a little further, never the very end
         assert abs(down[0] - 0.150) == pytest.approx(0.024, abs=0.004)
     asyncio.run(go())
 
