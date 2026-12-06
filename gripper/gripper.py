@@ -17,6 +17,7 @@ Keyboard (type a letter + Enter):
   t <name> = pick tool (e.g. "t cutter")           s = show state      q = quit
   sim only:  p = simulate a person pulling the tool   m = simulate the arm moving
              k = simulate a piezo press (as if gripper/piezo said press=true)
+             a = the arm closes the jaws itself (as arm_node's pick_at does)
   --sim --soft   the fake object is soft: shows how much it gets squashed ("squash")
 
 Messages (if paho-mqtt is installed and a broker is reachable):
@@ -26,6 +27,12 @@ Messages (if paho-mqtt is installed and a broker is reachable):
              -> while closing a delicate tool: contact = stop right there and hold
              -> while armed: press = let go
              No piezo Pico = works as before (delicate tools then only use their low load limit).
+
+With the arm (arm/arm_node.py) the ARM closes the jaws (pick_at). This node then only watches:
+  - idle: holding = the jaws are still and partly closed (on a tool), so gripper/state is true
+    even though this node didn't close them.
+  - release_on_tug (from the orchestrator at the hand-over): lets go on a pull or a piezo press.
+It writes the servo only to open on a tug (or on gripper/cmd open/close_gentle).
 
 Credits: Station access copied from NormaCore's examples
 (norma-core/software/station/shared/station_py, examples/st3215-remote-teleop-py).
@@ -304,6 +311,9 @@ class Gripper:
             log.warning("delicate tool but no piezo messages -> only the low load limit protects it")
 
     def release_on_tug(self):
+        if not self.holding and self._jaws_on_something():
+            self.holding = True                 # the arm closed the jaws (pick_at), not this node
+            log.info("jaws closed by the arm -> holding")
         if not self.holding:
             log.warning("release_on_tug ignored: not holding anything")
             return
@@ -351,9 +361,13 @@ class Gripper:
                 self.goal = min(1.0, self.goal + self.tool_cfg("close_step", 0.02))
                 await self.servo.set_goal(self.goal)
 
-        elif self.mode == "opening":
+        elif self.mode in ("opening", "released"):
             if self.pos < self.L.get("open_pos", 0.05) + 0.05:
                 self.mode = "idle"
+
+        elif self.mode == "idle":
+            # the arm moves the jaws itself (pick_at, jaw_open/close): report what they hold
+            self.holding = self._jaws_on_something()
 
         elif self.mode == "armed":
             why = None
@@ -377,6 +391,13 @@ class Gripper:
             return False            # not enough history yet
         base = sum(old) / len(old)
         return len(recent) >= 2 and all(abs(l - base) > delta for l in recent)
+
+    def _jaws_on_something(self):
+        """Partly closed and not moving for 0.3 s: closed on a tool. Fully open, or shut past
+        closed_empty_pos (the padded jaws meet there), or still moving: no."""
+        recent = [p for t, p in self.pos_hist if time.time() - t <= 0.3]
+        still = len(recent) >= 3 and max(recent) - min(recent) < 0.02
+        return still and self.L.get("open_pos", 0.05) + 0.1 < self.pos < self.L["closed_empty_pos"]
 
     def _piezo_press(self, now):
         """A fresh piezo press, at least piezo_grace_s after arming (so the jerk when the arm
@@ -492,6 +513,8 @@ async def main_async(args):
                 servo.pull(); log.info("(sim) person pulls")
             elif args.sim and k == "m":
                 servo.wiggle(); log.info("(sim) arm moving")
+            elif args.sim and k == "a":
+                await servo.set_goal(1.0); log.info("(sim) the ARM closes the jaws (pick_at)")
             elif args.sim and k == "k":
                 g.piezo({"press": True}); log.info("(sim) piezo press")
         # messages
