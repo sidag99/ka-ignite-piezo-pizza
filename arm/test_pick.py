@@ -504,3 +504,70 @@ def test_squeeze_stopped_by_the_tool_eases_off_and_goes_on():
         assert grips[-2] < grips[-1]                                   # squeezed, then eased off
         assert mover.gripper_fraction() == pytest.approx(0.25 + GRIP_RELIEVE)
     asyncio.run(go())
+
+
+# ---- the jaw tips never below the table ----
+class SaggingMover(FakeMover):
+    """The shoulder (motor 2) stops 0.2 rad forward of its goal once, on the move down to the grip; leaning
+    forward drops the tip 50 mm per rad."""
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.sagged = False
+
+    def tcp(self, angles=None):
+        a = angles if angles is not None else self.angles
+        return [a[0], 0.0, a[2] - 0.05 * a[1]]
+
+    async def move(self, angles, speed, accel=None):
+        r = await super().move(angles, speed) if accel is None else await super().move(angles, speed, accel)
+        if 2 in angles and angles.get(3, 1.0) < 0.009 and not self.sagged:
+            self.sagged = True
+            self.angles[1] += 0.2                  # tip 10 mm lower: 8 -> -2 mm
+        return r
+
+
+def test_tips_sunk_below_the_table_are_eased_back_up():
+    import arm_node
+    async def go():
+        node, _ = make()
+        mover = SaggingMover(move_time_s=0.02)
+        mover.angles = [0.0, 0.0, 0.2, 0.0, 0.0, 0.0, 0.0, 0.0]
+        node.mover = mover
+        node.SHOULDER_SETTLE_RAD = None
+        old = arm_node.SHOULDER_SETTLE_RAD
+        arm_node.SHOULDER_SETTLE_RAD = 10.0              # only the tip guard acts here
+        try:
+            await run(node, pick(y=100.0))
+        finally:
+            arm_node.SHOULDER_SETTLE_RAD = old
+        assert node.result == "ok", node.reason
+        assert mover.sagged
+        nudges = [m for m in mover.log if m[0] == "move" and m[2] == int(NORMAL_SPEED * APPROACH_FACTOR)
+                  and sorted(m[1]) == ARM and m[1][3] < 0.009]
+        assert len(nudges) >= 4                          # 3 slow steps down + ease-backs of the shoulder
+    asyncio.run(go())
+
+
+def test_a_move_aiming_below_the_table_is_refused():
+    async def go():
+        node, mover = make()
+        node.on_message("safety/state", json.dumps({"state": "RUN", "ts": time.time()}).encode())
+        import arm_node
+        with pytest.raises(arm_node.StopMove, match="below the table"):
+            await node._drive({1: 0.15, 2: 0.0, 3: -0.002, 4: 0.0, 5: 0.0, 6: 0.0, 7: 0.0}, False)
+        assert not [m for m in mover.log if m[0] == "move"]
+    asyncio.run(go())
+
+
+def test_a_gripper_lying_on_its_side_lifts_as_it_lies_before_it_turns():
+    import arm_node
+    async def go():
+        node, mover = make()
+        mover.sideways = True                                         # like rest: not pointing down
+        mover.angles = [0.0, -0.15, 0.008, 0.0, 0.0, 0.0, 0.0, 0.0]
+        await run(node, pick())
+        assert node.result == "ok", node.reason
+        likes = [e[1][2] for e in mover.log if e[0] == "solve_like"]
+        assert likes and max(likes) == pytest.approx(arm_node.TURN_Z_M) and likes == sorted(likes)
+    asyncio.run(go())

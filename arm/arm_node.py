@@ -103,6 +103,14 @@ LIFT_Z_M = (0.12, 0.10, 0.08, 0.07, 0.06, SAFE_Z_M)   # rise this high, the high
 CLEAR_Z_M = (0.15, 0.13, 0.12, 0.10)   # the highest that solves all the way across
 CROSS_STEP_M = 0.04
 TILTS_RAD = tuple(math.radians(d) for d in (0, 15, 30, 45, 60))
+TIP_FLOOR_M = 0.0         # the tool point (jaw tips) never below the table top, by the arm's own joint readings:
+                          # a move aiming lower is refused; one that sinks below it (the shoulder stops forward of
+                          # its goal and the tip drops) is held, then the shoulder is eased back until it's above
+TURN_Z_M = 0.08           # a gripper not pointing down (at rest it lies on its side) goes straight up as it is to
+                          # this height before it turns (and comes down as it will lie): turning the wrist ~130 deg
+                          # near the table swung the jaw tips into it (Sun 6 Dec, getting up from home)
+TIP_NUDGE_RAD = math.radians(1.0)   # each ease-back of the shoulder, from where it is; at most TIP_NUDGES of them
+TIP_NUDGES = 6
 FLOOR_Z_M = 0.03          # nothing waits or crosses lower than this over the mat (the straight line onto a tool aside)
 MAX_REACH_M = 0.26        # quick refusal; the IK has the final say (about 0.24 m with the gripper down)
 GRIP_CLOSE_TARGET = 0.0   # close fully: "stalled" on the way = the jaws met the tool
@@ -319,6 +327,42 @@ class StationMover:
                 last = why
         return None, last
 
+    def solve_like(self, xyz: tuple[float, float, float], ref: list[float], seed: list[float]
+                   ) -> tuple[list[float] | None, str | None]:
+        """The tool point at xyz with the gripper turned exactly as in the pose ref (lifting off from rest, where
+        it lies on its side: no turning the wrist near the table)."""
+        import numpy as np
+        from elrobot_ik.kinematics.model import TCP_FRAME
+        from elrobot_ik.kinematics.transforms import make_transform, rotation_angle, urdf_to_world, world_to_urdf
+        self.svc.model.set_angles(list(ref))
+        R = urdf_to_world(self.svc.model.frame_urdf("tcp"))[:3, :3]
+        T_urdf = world_to_urdf(np.asarray(make_transform(R, xyz), dtype=float))
+        model = self.svc.model
+
+        def add_tasks(solver):
+            solver.add_frame_task(TCP_FRAME, T_urdf).configure("tcp_frame", "soft", 1.0, 1.0)
+
+        def errors():
+            T = model.frame_urdf(TCP_FRAME)
+            return float(np.linalg.norm(T[:3, 3] - T_urdf[:3, 3])), rotation_angle(T[:3, :3].T @ T_urdf[:3, :3])
+        # one local solve from the seed only: the solver's restarts can land on another arrangement of the joints
+        # with the same gripper turn (the wrist swings ~135 deg on the way)
+        res = self.svc.solver._solve_from(add_tasks, errors, list(seed[:7]) + [seed[7]], seed[7])
+        if not res.reachable:
+            return None, f"out of reach ({res.position_error * 1000:.0f} mm off)"
+        angles = [float(a) for a in res.angles]
+        angles[7] = seed[7]
+        if not self.svc._collision_free(list(angles)):
+            return None, "collides"
+        return angles, self.segment_problem(list(seed), angles)
+
+    def points_down(self, angles: list[float]) -> bool:
+        """The gripper within ~25 deg of pointing straight down."""
+        from elrobot_ik.kinematics.transforms import urdf_to_world
+        self.svc.model.set_angles(list(angles))
+        R = urdf_to_world(self.svc.model.frame_urdf("tcp"))[:3, :3]
+        return -R[2, 2] > math.cos(math.radians(25))
+
     def jaw_yaw(self, angles: list[float]) -> float:
         """solve_tcp's jaw_yaw for these angles (the tool frame's x axis in the table plane)."""
         from elrobot_ik.kinematics.transforms import urdf_to_world
@@ -405,6 +449,13 @@ class FakeMover:
 
     def solve_high(self, xyz, jaw_yaw: float, seed: list[float]):
         return self.solve_tcp(xyz, jaw_yaw, seed)
+
+    def solve_like(self, xyz, ref: list[float], seed: list[float]):
+        self.log.append(("solve_like", tuple(round(v, 4) for v in xyz)))
+        return self.solve_tcp(xyz, ref[3], seed)
+
+    def points_down(self, angles: list[float]) -> bool:
+        return not getattr(self, "sideways", False)    # tests set it to model a gripper lying on its side
 
     def gripper_angle(self, fraction: float) -> float:
         return fraction * 2.2
@@ -636,12 +687,18 @@ class ArmNode:
         dx, dy = to_xy[0] - x, to_xy[1] - y
         n = max(1, math.ceil(math.hypot(dx, dy) / CROSS_STEP_M - 1e-9))
         problems = []
+        sideways = not self.mover.points_down(now)
         for top in CLEAR_Z_M:
             ups = [(x, y, h) for h in list(reversed(_line(top, z)))[1:]] if z < top - 1e-6 else []
+            if sideways and z < TURN_Z_M - 1e-6 and not any(abs(p[2] - TURN_Z_M) < 1e-6 for p in ups):
+                ups = sorted(ups + [(x, y, TURN_Z_M)], key=lambda p: p[2])
             across = [(x + dx * i / n, y + dy * i / n, top) for i in range(1, n + 1)]
             poses, seed, why = [], now, None
             for k, p in enumerate(ups + across):
-                angles, why = self.mover.solve_high(p, yaw, seed)
+                if sideways and p in ups and p[2] <= TURN_Z_M + 1e-6:
+                    angles, why = self.mover.solve_like(p, now, seed)      # up as it lies, no turning yet
+                else:
+                    angles, why = self.mover.solve_high(p, yaw, seed)
                 if angles is None or why is not None:
                     break
                 poses.append(angles)
@@ -796,8 +853,21 @@ class ArmNode:
             return [("slow_pose", home)]
         hx, hy, _ = self.mover.tcp(self.poses[home])
         try:
-            route, _ = self._high_route((hx, hy), start=after, tag="_xr")
-            return route + [("slow_pose", home)]
+            route, end = self._high_route((hx, hy), start=after, tag="_xr")
+            down = []
+            if not self.mover.points_down(self.poses[home]):   # turn high, then straight down as it will lie
+                hz = self.mover.tcp(self.poses[home])[2]
+                seed, ups = self.poses[home], []
+                for h in list(reversed(_line(TURN_Z_M, hz)))[1:]:        # from home up, as the arm lies there
+                    angles, why = self.mover.solve_like((hx, hy, h), self.poses[home], seed)
+                    if angles is None or why is not None:
+                        raise StopMove(f"can't come down to home turned as it lies: {why}")
+                    ups.append(angles)
+                    seed = angles
+                for i, angles in enumerate(reversed(ups)):              # then down that line
+                    self.poses[f"_xrd{i}"] = angles
+                    down.append(("slow_pose", f"_xrd{i}"))
+            return route + down + [("slow_pose", home)]
         except StopMove as e:
             print(f"  home: {e}: the lower way", flush=True)
         route = [] if after is not None else self._rise()[0]
@@ -915,7 +985,13 @@ class ArmNode:
             goals = {8: float(arg)}
         else:
             goals = {8: self.mover.gripper_angle(arg)}
-        status = await self._drive(goals, slow_asked, factor_asked, base, accel)
+        guard = not kind.startswith("dance")      # the dance stays high above the table (from upright)
+        status = await self._drive(goals, slow_asked, factor_asked, base, accel, tip_guard=guard)
+        if status == "floor":                 # held: the tips were sinking into the table
+            await self._tip_above_table(arg, goals, slow_asked)
+            status = await self._drive(goals, slow_asked, factor_asked, base, accel)
+            if status == "floor":
+                raise StopMove(f"{kind} {arg}: would push the jaw tips into the table")
         if status not in ("reached", "stalled", "timeout"):  # timeout: still finishing a long move
             raise StopMove(f"{kind} {arg}: {status}")
         if kind in ("pose", "slow_pose", "approach"):
@@ -927,14 +1003,43 @@ class ArmNode:
                 left = self.mover.current()[1] - goals[2]
                 print(f"  {arg}: shoulder {math.degrees(short):.1f} deg forward of its goal, corrected to "
                       f"{math.degrees(left):+.1f} deg", flush=True)
+        if kind in ("pose", "slow_pose", "approach"):
+            await self._tip_above_table(arg, goals, slow_asked)
+
+    async def _tip_above_table(self, arg, goals: dict[int, float], slow_asked: bool) -> None:
+        """Jaw tips below the table (TIP_FLOOR_M) after a move: ease the shoulder back, 1 deg at a time from where
+        it is (a small change from its goal alone it sometimes ignores), until they're above. Can't: fail."""
+        tip = self.mover.tcp(self.mover.current())[2]
+        if tip >= TIP_FLOOR_M:
+            return
+        start = tip
+        for i in range(1, TIP_NUDGES + 1):
+            fix = {m: self.mover.current()[m - 1] for m in ARM_MOTORS}
+            fix[2] = fix[2] - TIP_NUDGE_RAD
+            await self._drive(fix, slow_asked, APPROACH_FACTOR)
+            tip = self.mover.tcp(self.mover.current())[2]
+            if tip >= TIP_FLOOR_M:
+                print(f"  {arg}: jaw tips {start * 1000:.1f} mm, below the table: shoulder eased back {i} deg, "
+                      f"now {tip * 1000:.1f} mm", flush=True)
+                return
+        raise StopMove(f"{arg}: the jaw tips stay {tip * 1000:.1f} mm below the table")
 
     async def _drive(self, goals: dict[int, float], slow_asked: bool, factor_asked: float = 1.0,
-                     base: int = NORMAL_SPEED, accel: int = ACCEL, stop_when=None) -> str:
+                     base: int = NORMAL_SPEED, accel: int = ACCEL, stop_when=None, tip_guard: bool = True) -> str:
         """One move, watched every 50 ms: the safety gate closing holds the arm and fails the action.
         stop_when() turning true holds everything where it is and returns "contact" (the piezo)."""
         if not self.gate.allows(self.clock()):
             raise StopMove(f"safety: {self.gate.why_not(self.clock())}")
         speed = self._speed(slow_asked, factor_asked, base)
+        goal_tip = start_tip = None
+        if tip_guard and set(goals) & set(ARM_MOTORS):
+            start_tip = self.mover.tcp(self.mover.current())[2]
+            whole = self.mover.current()
+            for m, a in goals.items():
+                whole[m - 1] = a
+            goal_tip = self.mover.tcp(whole)[2]
+            if goal_tip < TIP_FLOOR_M - 1e-9 and goal_tip < start_tip - 1e-9:   # lower, and below the table
+                raise StopMove(f"refused: that move puts the jaw tips {goal_tip * 1000:.0f} mm below the table")
         move = asyncio.ensure_future(self.mover.move(goals, speed, accel))
         while not move.done():
             await asyncio.wait({move}, timeout=WATCH_PERIOD_S)
@@ -944,6 +1049,12 @@ class ArmNode:
                 await self.mover.hold()
                 await move
                 raise StopMove(f"safety: {self.gate.why_not(self.clock())} mid-move")
+            if goal_tip is not None:
+                tip = self.mover.tcp(self.mover.current())[2]
+                if tip < TIP_FLOOR_M and (goal_tip <= tip + 0.002 or tip < start_tip - 0.002):   # sinking into the table
+                    await self.mover.hold()
+                    await move
+                    return "floor"
             if stop_when is not None and stop_when():
                 await self.mover.hold()
                 await move
